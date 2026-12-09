@@ -53,6 +53,54 @@ See the `./example` and `./tests` folders for integrated examples along with the
 
 ## API Reference
 
+### CLI composition
+
+For the common case, compose a command with `foundationCLI` and your simulator and let `runFoundationCLI`
+handle parsing, help/version output, errors, and execution:
+
+```ts
+import { name } from "@simulacrum/foundation-simulator/router";
+import { foundationCLI, runFoundationCLI } from "@simulacrum/foundation-simulator/cli";
+
+const app = foundationCLI(name("my-simulator"));
+await runFoundationCLI(app, async ({ port, protocol }) => startSimulation({ port, protocol }));
+```
+
+`foundationCLI` takes the same start definition and router elements as `command()`. It adds the
+common server options before caller-provided elements, so caller transforms can read `port` and
+`protocol`:
+
+```ts
+import {
+  description,
+  name,
+  option,
+  schema,
+  version,
+} from "@simulacrum/foundation-simulator/router";
+import { foundationCLI, runFoundationCLI } from "@simulacrum/foundation-simulator/cli";
+import { z } from "zod";
+
+const app = foundationCLI(
+  name("my-simulator"),
+  description("Run my simulator."),
+  version("1.0.0"),
+  option(name("fixture"), schema(z.string().optional())),
+);
+
+await runFoundationCLI(app, async ({ port, protocol, fixture }) =>
+  startSimulation({ port, protocol, fixture }),
+);
+```
+
+`runFoundationCLI` reads `process.argv` and `process.env`. For custom input sources, call `@bomb.sh/router`'s
+`parse` directly. See the Auth0 simulator for an example that adds a config-file checkpoint and
+options on top of the shared options.
+
+`runFoundationCLI` executes only the root route. Namespaced commands such as the example below
+need a dispatcher that selects and runs child routes; use `runFoundationCLI` with an individual
+simulator command instead.
+
 ### `port`
 
 Pass a port number that may be used instead of the default, `9000`.

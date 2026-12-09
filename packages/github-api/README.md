@@ -49,7 +49,7 @@ app.listen(3300, () =>
 );
 ```
 
-It accepts an `{ initialState }` arg which allows one to define deeper data for the REST endpoints, and is required for GraphQL. You may additionaly `{ extend }` and provide more custom handling for your unique situation. This can also be used as a pattern to test updates to the simulator within your own setup prior to opening and discussing a pull request. It uses the `@simulacrum/foundation-simulator` which can referred to for documentation to `extend`.
+It accepts an `{ initialState }` arg which allows one to define deeper data for the REST endpoints, and is required for GraphQL. It also accepts `{ port, protocol }` for server configuration. You may additionaly `{ extend }` and provide more custom handling for your unique situation. This can also be used as a pattern to test updates to the simulator within your own setup prior to opening and discussing a pull request. It uses the `@simulacrum/foundation-simulator` which can referred to for documentation to `extend`.
 
 ## Authentication and Authorization
 

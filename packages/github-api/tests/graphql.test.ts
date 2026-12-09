@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import type { FoundationSimulatorListening } from "@simulacrum/foundation-simulator";
 import { simulation } from "../src/index.ts";
+import type { ExtendedSimulationStore } from "../src/store/index.ts";
 import { graphql } from "@octokit/graphql";
 
 let basePort = 3400;
@@ -17,7 +19,7 @@ const client = graphql.defaults({
 });
 
 describe.sequential("graphql queries", () => {
-  let server;
+  let server: FoundationSimulatorListening<ExtendedSimulationStore>;
   beforeAll(async () => {
     let app = simulation({
       initialState: {

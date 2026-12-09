@@ -1,8 +1,10 @@
 import { createRequire } from "node:module";
+import { foundationCLIOptions } from "@simulacrum/foundation-simulator";
 import {
   cli,
   command,
   description,
+  dynamic,
   multiple,
   name,
   option,
@@ -13,11 +15,12 @@ import {
   schema,
   transform,
   version,
+  withValues,
   type EnvSource,
   type ValueSource,
-} from "@bomb.sh/router";
+} from "@simulacrum/foundation-simulator/router";
 import { z } from "zod";
-import { getConfigSources, sourceConfig } from "./config-sources.ts";
+import { getConfigSources } from "./config-sources.ts";
 import { actionSchema, type Auth0Configuration } from "../types.ts";
 
 const pkg: {
@@ -98,6 +101,13 @@ const configSchema = configObjectSchema.transform((input, context) => {
   };
 });
 
+const sourceConfig = dynamic(
+  z
+    .array(z.object({ name: z.string(), value: z.unknown() }))
+    .pipe(z.array(z.object({ name: z.string(), value: configObjectSchema }))),
+  withValues,
+);
+
 // the config file path binds ahead of the values checkpoint so it is visible
 // on the suspended model. everything after the checkpoint binds only once the
 // checkpoint is resumed with the file's values, which sit below arguments and
@@ -113,13 +123,7 @@ export const auth0App = command(
     multiple(),
     schema(z.array(z.string()).optional()),
   ),
-  sourceConfig(configObjectSchema),
-  option(
-    name("port"),
-    description("port to listen on"),
-    cli(["--port", "-p"]),
-    schema(configFields.port),
-  ),
+  sourceConfig,
   option(name("domain"), description("server domain"), schema(configFields.domain)),
   option(name("audience"), description("auth0 audience"), schema(configFields.audience)),
   option(name("clientID"), description("auth0 client ID"), schema(configFields.clientID)),
@@ -136,8 +140,7 @@ export const auth0App = command(
     schema(configFields.actions),
   ),
   option(name("connection"), description("auth0 connection"), schema(configFields.connection)),
-  option(name("protocol"), description("server protocol"), schema(configFields.protocol)),
-  // to normalize protocol, domain an port
+  foundationCLIOptions,
   transform(configSchema),
 );
 
