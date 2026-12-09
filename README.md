@@ -16,9 +16,6 @@ Simulacrum removes these constraints from your process by allowing you to simula
 - [auth0](packages/auth0) - [@simulacrum/auth0-simulator](https://www.npmjs.com/package/@simulacrum/auth0-simulator)
 - [ldap](packages/ldap) - [@simulacrum/ldap-simulator](https://www.npmjs.com/package/@simulacrum/ldap-simulator)
 
-> [!WARNING]
-> The LDAP simulator will not be runnable from this branch. It is undergoing a large refactor on top of the Foundation simulator. For the previous iterations, see the `v0` branch which contain the previous functionality.
-
 These simulators are (or will be) built on top of the Foundation simulator. This simulator gives some base level functionality which is likely to be used in every simulator.
 
 It is built with the expectation to be extended and meet your needs for any custom simulators as well. If you need assistance in building a simulator for your needs, please reach out to [Frontside for this or any other consulting services](https://frontside.com/).
