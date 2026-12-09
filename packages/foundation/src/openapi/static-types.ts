@@ -1,0 +1,367 @@
+/**
+ * Type-level helpers for OpenAPI documents represented as `as const` values.
+ * These types deliberately cover the useful simulator subset without trying
+ * to validate the OpenAPI document or reproduce every JSON Schema semantic.
+ */
+
+type AnyRecord = object;
+
+export type OpenApiSchemaType<Schema, Document = Schema> = Schema extends AnyRecord
+  ? Schema extends { $ref: infer Ref extends string }
+    ? OpenApiSchemaType<ResolveJsonPointer<Document, Ref>, Document>
+    : Schema extends { nullable: true }
+      ? OpenApiSchemaTypeWithoutNullable<Schema, Document> | null
+      : OpenApiSchemaTypeWithoutNullable<Schema, Document>
+  : unknown;
+
+type OpenApiSchemaTypeWithoutNullable<Schema, Document> = Schema extends AnyRecord
+  ? Schema extends { const: infer Value }
+    ? Value
+    : Schema extends { enum: readonly (infer Value)[] }
+      ? Value
+      : Schema extends { oneOf: readonly (infer Variant)[] }
+        ? OpenApiSchemaType<Variant, Document>
+        : Schema extends { anyOf: readonly (infer Variant)[] }
+          ? OpenApiSchemaType<Variant, Document>
+          : Schema extends { allOf: readonly (infer Variant)[] }
+            ? UnionToIntersection<OpenApiSchemaType<Variant, Document>>
+            : Schema extends { type: readonly (infer Type)[] }
+              ? SchemaTypeUnion<Type, Schema, Document>
+              : Schema extends { type: infer Type }
+                ? SchemaType<Type, Schema, Document>
+                : Schema extends { properties: AnyRecord }
+                  ? OpenApiObjectType<Schema, Document>
+                  : unknown
+  : unknown;
+
+type SchemaType<Type, Schema, Document> = Type extends "null"
+  ? null
+  : Type extends "string"
+    ? string
+    : Type extends "number" | "integer"
+      ? number
+      : Type extends "boolean"
+        ? boolean
+        : Type extends "array"
+          ? OpenApiArrayType<Schema, Document>
+          : Type extends "object"
+            ? OpenApiObjectType<Schema, Document>
+            : unknown;
+
+type SchemaTypeUnion<Type, Schema, Document> = Type extends unknown
+  ? Type extends "null"
+    ? null
+    : SchemaType<Type, Schema, Document>
+  : never;
+
+type OpenApiArrayType<Schema, Document> = Schema extends {
+  prefixItems: readonly (infer Item)[];
+}
+  ? { [Index in keyof Schema["prefixItems"]]: OpenApiSchemaType<Item, Document> }
+  : Schema extends { items: readonly (infer Item)[] }
+    ? OpenApiSchemaType<Item, Document>[]
+    : Schema extends { items: infer Item }
+      ? OpenApiSchemaType<Item, Document>[]
+      : unknown[];
+
+type OpenApiObjectType<Schema, Document> = Schema extends {
+  properties: infer Properties extends AnyRecord;
+}
+  ? Simplify<
+      RequiredProperties<Properties, RequiredPropertyNames<Schema>, Document> &
+        OptionalProperties<Properties, RequiredPropertyNames<Schema>, Document> &
+        AdditionalProperties<Schema, Document>
+    >
+  : AdditionalProperties<Schema, Document>;
+
+type RequiredPropertyNames<Schema> = Schema extends {
+  required: readonly (infer Name)[];
+}
+  ? Extract<Name, PropertyKey>
+  : never;
+
+type RequiredProperties<Properties extends AnyRecord, RequiredNames, Document> = {
+  [Name in keyof Properties as Name extends RequiredNames ? Name : never]-?: OpenApiSchemaType<
+    Properties[Name],
+    Document
+  >;
+};
+
+type OptionalProperties<Properties extends AnyRecord, RequiredNames, Document> = {
+  [Name in keyof Properties as Name extends RequiredNames ? never : Name]?: OpenApiSchemaType<
+    Properties[Name],
+    Document
+  >;
+};
+
+type AdditionalProperties<Schema, Document> = Schema extends {
+  additionalProperties: infer Additional;
+}
+  ? Additional extends false
+    ? unknown
+    : Additional extends true
+      ? Record<string, unknown>
+      : Record<string, OpenApiSchemaType<Additional, Document>>
+  : unknown;
+
+export type ResolveJsonPointer<Root, Ref extends string> = Ref extends `#/${infer Path}`
+  ? ResolvePointerPath<Root, Path>
+  : unknown;
+
+type ResolvePointerPath<Value, Path extends string> = Path extends `${infer Head}/${infer Tail}`
+  ? ResolvePointerPart<Value, Head> extends infer Next
+    ? ResolvePointerPath<Next, Tail>
+    : never
+  : ResolvePointerPart<Value, Path>;
+
+type ResolvePointerPart<Value, Part extends string> = Value extends AnyRecord
+  ? DecodePointerPart<Part> extends infer Key extends PropertyKey
+    ? Key extends keyof Value
+      ? Value[Key]
+      : unknown
+    : unknown
+  : unknown;
+
+type DecodePointerPart<Part extends string> = Part extends `${infer Prefix}~1${infer Suffix}`
+  ? DecodePointerPart<`${Prefix}/${Suffix}`>
+  : Part extends `${infer Prefix}~0${infer Suffix}`
+    ? DecodePointerPart<`${Prefix}~${Suffix}`>
+    : Part;
+
+type PathsOf<Document> = Document extends { paths: infer Paths extends AnyRecord } ? Paths : {};
+
+type OperationFromPathItem<PathItem, OperationId extends PropertyKey> = PathItem extends AnyRecord
+  ? {
+      [Key in keyof PathItem]: PathItem[Key] extends { operationId: OperationId }
+        ? PathItem[Key]
+        : never;
+    }[keyof PathItem]
+  : never;
+
+type OperationIdsFromPathItem<PathItem> = PathItem extends AnyRecord
+  ? {
+      [Key in keyof PathItem]: PathItem[Key] extends {
+        operationId: infer OperationId extends PropertyKey;
+      }
+        ? OperationId
+        : never;
+    }[keyof PathItem]
+  : never;
+
+export type OpenApiOperationId<Document> = {
+  [Path in keyof PathsOf<Document>]: OperationIdsFromPathItem<PathsOf<Document>[Path]>;
+}[keyof PathsOf<Document>];
+
+export type OpenApiOperationFor<Document, OperationId extends PropertyKey> = {
+  [Path in keyof PathsOf<Document>]: OperationFromPathItem<
+    PathsOf<Document>[Path],
+    OperationId
+  >;
+}[keyof PathsOf<Document>];
+
+export type OpenApiOperationForPath<
+  Document,
+  Path extends keyof PathsOf<Document>,
+  Method extends PropertyKey,
+> = PathsOf<Document>[Path] extends AnyRecord
+  ? Method extends keyof PathsOf<Document>[Path]
+    ? PathsOf<Document>[Path][Method]
+    : never
+  : never;
+
+type ResponsesOf<Operation> = Operation extends {
+  responses: infer Responses extends AnyRecord;
+}
+  ? Responses
+  : {};
+
+type ResponseEntry<Responses, Status extends PropertyKey> = Status extends keyof Responses
+  ? Responses[Status]
+  : `${Status & (string | number)}` extends keyof Responses
+    ? Responses[`${Status & (string | number)}`]
+    : never;
+
+type ContentBody<Content, Document> = Content extends AnyRecord
+  ? "application/json" extends keyof Content
+    ? MediaTypeBody<Content["application/json"], Document>
+    : {
+        [MediaType in keyof Content]: MediaType extends `application/${string}+json`
+          ? MediaTypeBody<Content[MediaType], Document>
+          : never;
+      }[keyof Content] extends infer JsonBody
+      ? [JsonBody] extends [never]
+        ? Content[keyof Content] extends infer Entry
+          ? MediaTypeBody<Entry, Document>
+          : undefined
+        : JsonBody
+      : undefined
+  : undefined;
+
+type MediaTypeBody<Entry, Document> = Entry extends { schema: infer Schema }
+  ? OpenApiSchemaType<Schema, Document>
+  : Entry extends { example: infer Example }
+    ? Example
+    : undefined;
+
+type StatusNumber<Status extends PropertyKey> = Status extends number
+  ? Status
+  : Status extends `${infer Number extends number}`
+    ? Number
+    : number;
+
+type OpenApiResponseForOperation<Operation, Document> = Operation extends infer CurrentOperation
+  ? {
+      [Status in keyof ResponsesOf<CurrentOperation> & PropertyKey]: {
+        status: StatusNumber<Status>;
+        json: ResponseBodyForEntry<
+          ResponseEntry<ResponsesOf<CurrentOperation>, Status>,
+          Document
+        >;
+      };
+    }[keyof ResponsesOf<CurrentOperation> & PropertyKey]
+  : never;
+
+export type OpenApiResponseFor<Document, OperationId extends PropertyKey> = OpenApiResponseForOperation<
+  OpenApiOperationFor<Document, OperationId>,
+  Document
+>;
+
+export type OpenApiResponseForPath<
+  Document,
+  Path extends keyof PathsOf<Document>,
+  Method extends PropertyKey,
+> = OpenApiResponseForOperation<OpenApiOperationForPath<Document, Path, Method>, Document>;
+
+export type OpenApiResponseBodyFor<
+  Document,
+  OperationId extends PropertyKey,
+  Status extends PropertyKey,
+> = ResponseBodyForEntry<
+  ResponseEntry<ResponsesOf<OpenApiOperationFor<Document, OperationId>>, Status>,
+  Document
+>;
+
+type ResponseBodyForEntry<Entry, Document> = Entry extends {
+  $ref: infer Ref extends string;
+}
+  ? ResponseBodyForEntry<ResolveJsonPointer<Document, Ref>, Document>
+  : Entry extends { content: infer Content }
+    ? ContentBody<Content, Document>
+    : undefined;
+
+type ParametersOf<Operation> = Operation extends {
+  parameters: readonly (infer Parameter)[];
+}
+  ? Parameter
+  : never;
+
+type PathParametersNotOverridden<PathParameters, OperationParameters, Document> =
+  PathParameters extends unknown
+    ? ResolvedParameter<PathParameters, Document> extends {
+        name: infer PathName;
+        in: infer PathLocation;
+      }
+      ? Extract<
+          ResolvedParameter<OperationParameters, Document>,
+          { name: PathName; in: PathLocation }
+        > extends never
+        ? PathParameters
+        : never
+      : PathParameters
+    : never;
+
+type ResolvedParameter<Parameter, Document> = Parameter extends {
+  $ref: infer Ref extends string;
+}
+  ? ResolveJsonPointer<Document, Ref>
+  : Parameter;
+
+type ParameterSchema<Parameter, Document> = ResolvedParameter<Parameter, Document> extends {
+  schema: infer Schema;
+}
+  ? OpenApiSchemaType<Schema, Document>
+  : ResolvedParameter<Parameter, Document> extends { content: infer Content }
+    ? ContentBody<Content, Document>
+    : unknown;
+
+type ParameterProperty<Parameter, Location extends string, Document> = ResolvedParameter<
+  Parameter,
+  Document
+> extends {
+  name: infer Name extends string;
+  in: Location;
+}
+  ? ResolvedParameter<Parameter, Document> extends { required: true }
+    ? { [Key in Location extends "header" ? Lowercase<Name> : Name]: ParameterSchema<Parameter, Document> }
+    : Location extends "path"
+      ? { [Key in Location extends "header" ? Lowercase<Name> : Name]: ParameterSchema<Parameter, Document> }
+      : {
+          [Key in Location extends "header" ? Lowercase<Name> : Name]?: ParameterSchema<
+            Parameter,
+            Document
+          >;
+        }
+  : {};
+
+type ParametersForLocation<Operation, Location extends string, Document, PathParameters = never> = Simplify<
+  UnionToIntersection<
+    ParameterProperty<
+      ParametersOf<Operation> | PathParametersNotOverridden<
+        PathParameters,
+        ParametersOf<Operation>,
+        Document
+      >,
+      Location,
+      Document
+    >
+  >
+>;
+
+type RequestBodyOf<Operation, Document> = Operation extends {
+  requestBody: infer RequestBody;
+}
+  ? ResolvedParameter<RequestBody, Document> extends { content: infer Content }
+    ? ResolvedParameter<RequestBody, Document> extends { required: true }
+      ? ContentBody<Content, Document>
+      : ContentBody<Content, Document> | undefined
+    : undefined
+  : undefined;
+
+type OpenApiRequestForOperation<Operation, Document, PathParameters = never> = Operation extends infer CurrentOperation
+  ? {
+      params: ParametersForLocation<CurrentOperation, "path", Document, PathParameters>;
+      query: ParametersForLocation<CurrentOperation, "query", Document, PathParameters>;
+      headers: ParametersForLocation<CurrentOperation, "header", Document, PathParameters>;
+      cookies: ParametersForLocation<CurrentOperation, "cookie", Document, PathParameters>;
+      body: RequestBodyOf<CurrentOperation, Document>;
+    }
+  : never;
+
+type OpenApiRequestForOperationId<Document, OperationId extends PropertyKey> = {
+  [Path in keyof PathsOf<Document>]: OpenApiRequestForOperation<
+    OperationFromPathItem<PathsOf<Document>[Path], OperationId>,
+    Document,
+    ParametersOf<PathsOf<Document>[Path]>
+  >;
+}[keyof PathsOf<Document>];
+
+export type OpenApiRequestFor<Document, OperationId extends PropertyKey> =
+  OpenApiRequestForOperationId<Document, OperationId>;
+
+export type OpenApiRequestForPath<
+  Document,
+  Path extends keyof PathsOf<Document>,
+  Method extends PropertyKey,
+> = OpenApiRequestForOperation<
+  OpenApiOperationForPath<Document, Path, Method>,
+  Document,
+  ParametersOf<PathsOf<Document>[Path]>
+>;
+
+type UnionToIntersection<Union> = (Union extends unknown ? (value: Union) => void : never) extends (
+  value: infer Intersection,
+) => void
+  ? Intersection
+  : never;
+
+type Simplify<Value> = { [Key in keyof Value]: Value[Key] } & {};

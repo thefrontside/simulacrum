@@ -264,10 +264,12 @@ export type GitHubRepository = z.infer<typeof githubRepositorySchema>;
 
 export const githubBranchSchema = z.object({
   name: z.string().optional().default("main"),
-  commit: z.object({ sha: z.string().optional(), url: z.string().optional() }).default({
-    sha: faker.git.commitSha(),
-    // @ts-expect-error
-    url: `https://api.github.com/repos/octocat/Hello-World/commits/${this?.sha}`,
+  commit: z.object({ sha: z.string().optional(), url: z.string().optional() }).default(() => {
+    const sha = faker.git.commitSha();
+    return {
+      sha,
+      url: `https://api.github.com/repos/octocat/Hello-World/commits/${sha}`,
+    };
   }),
   protected: z.boolean().optional().default(true),
   protection: z.any().optional(),
@@ -292,7 +294,7 @@ export const githubOrganizationSchema = z
       .default(() => faker.date.recent().toISOString())
       .optional(),
 
-    teams: z.union([z.array(z.string()), z.undefined()]),
+    teams: z.array(z.string()).optional(),
     avatar_url: z.string().optional().default("https://github.com/images/error/octocat_happy.gif"),
     gravatar_id: z.string().optional().default(""),
     site_admin: z.boolean().optional().default(true),

@@ -12,7 +12,7 @@ export function getSchema(schemaFile: SchemaFile | string) {
   let root = path.join(import.meta.dirname, "..");
 
   const fileString = fs.readFileSync(
-    (schemaDefaults as unknown as string[]).includes(schemaFile)
+    schemaDefaults.some((defaultSchema) => defaultSchema === schemaFile)
       ? path.join(root, "schema", schemaFile)
       : schemaFile,
     "utf-8",

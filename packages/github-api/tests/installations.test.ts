@@ -1,12 +1,10 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import type { FoundationSimulatorListening } from "@simulacrum/foundation-simulator";
 import { simulation } from "../src/index.ts";
 
-let basePort = 3310;
-let host = "http://localhost";
-let url = `${host}:${basePort}`;
-
 describe.sequential("GET repo endpoints", () => {
-  let server;
+  let server: FoundationSimulatorListening<unknown>;
+  let url: string;
   beforeAll(async () => {
     let app = simulation({
       initialState: {
@@ -17,7 +15,8 @@ describe.sequential("GET repo endpoints", () => {
         blobs: [],
       },
     });
-    server = await app.listen(basePort);
+    server = await app.listen(0);
+    url = `http://localhost:${server.port}`;
   });
   afterAll(async () => {
     await server.ensureClose();
@@ -49,6 +48,8 @@ describe.sequential("GET repo endpoints", () => {
     it("handles non-existant org", async () => {
       let request = await fetch(`${url}/orgs/doesnt-exist/installation`);
       expect(request.status).toEqual(404);
+      expect(request.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      expect(await request.text()).toBe("Not Found");
     });
   });
 
@@ -73,6 +74,8 @@ describe.sequential("GET repo endpoints", () => {
     it("handles non-existant repo", async () => {
       let request = await fetch(`${url}/repos/lovely-org/not-awesome-repo/installation`);
       expect(request.status).toEqual(404);
+      expect(request.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      expect(await request.text()).toBe("Not Found");
     });
 
     it("handles non-existant org and repo", async () => {

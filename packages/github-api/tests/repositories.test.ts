@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import type { FoundationSimulatorListening } from "@simulacrum/foundation-simulator";
 import { simulation } from "../src/index.ts";
 
 let basePort = 3320;
@@ -6,7 +7,7 @@ let host = "http://localhost";
 let url = `${host}:${basePort}`;
 
 describe.sequential("GET repo endpoints", () => {
-  let server;
+  let server: FoundationSimulatorListening<unknown>;
   beforeAll(async () => {
     let app = simulation({
       initialState: {

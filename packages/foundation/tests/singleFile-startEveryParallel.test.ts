@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, type Custom, type Test } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, type TestContext } from "vitest";
 import { simulation } from "../example/singleFileServer/index.ts";
 import type { FoundationSimulatorListening } from "../src/index.ts";
 
@@ -10,7 +10,7 @@ import type { FoundationSimulatorListening } from "../src/index.ts";
 
 let basePort = 9010;
 let host = "http://localhost";
-let getPort = (task: Readonly<Test<{}> | Custom<{}>>) => {
+let getPort = (task: TestContext["task"]) => {
   let taskID = task.id;
   let endNumberAsString = taskID.split("_").at(-1);
   if (!endNumberAsString)
@@ -18,7 +18,7 @@ let getPort = (task: Readonly<Test<{}> | Custom<{}>>) => {
   let endNumber = parseInt(endNumberAsString, 10);
   return basePort + endNumber;
 };
-let getBaseUrl = (task: Readonly<Test<{}> | Custom<{}>>) => {
+let getBaseUrl = (task: TestContext["task"]) => {
   return `${host}:${getPort(task)}`;
 };
 

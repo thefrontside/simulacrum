@@ -1,4 +1,7 @@
-import type { SimulationHandlers } from "@simulacrum/foundation-simulator";
+import type {
+  OpenApiStartupGenerateTypesOptions,
+  SimulationHandlers,
+} from "@simulacrum/foundation-simulator";
 import type { ExtendedSimulationStore } from "../store/index.ts";
 import { getSchema, type SchemaFile } from "../utils.ts";
 import { blobAsBase64, commitStatusResponse, gitTrees } from "./utils.ts";
@@ -16,7 +19,7 @@ const handlers =
     //  that will validate the response per the schema
     return {
       // GET /user/installations
-      "apps/list-installations": async (_context, _request, response) => {
+      "apps/list-installations": async (_parsed, _request, response) => {
         const ghOrgs = simulationStore.selectors.allGithubOrganizations(
           simulationStore.store.getState(),
         );
@@ -27,7 +30,7 @@ const handlers =
         response.status(200).json(data);
       },
       // POST /app/installations/{installation_id}/access_tokens
-      "apps/create-installation-access-token": async (_context, _request, _response) => {
+      "apps/create-installation-access-token": async (_parsed, _request, _response) => {
         const repositories =
           simulationStore.selectors.allReposWithOrgs(simulationStore.store.getState()) ?? [];
         const token = "ghs_16C7e42F292c6912E7710c838347Ae178B4a";
@@ -46,7 +49,7 @@ const handlers =
         };
       },
       // L#4134 /installation/repositories
-      "apps/list-repos-accessible-to-installation": async (_context, _request, _response) => {
+      "apps/list-repos-accessible-to-installation": async (_parsed, _request, _response) => {
         const repos =
           simulationStore.selectors.allReposWithOrgs(simulationStore.store.getState()) ?? [];
         return {
@@ -58,38 +61,30 @@ const handlers =
         };
       },
       // GET /orgs/{org}/installation - Get an organization installation for the authenticated app
-      "apps/get-org-installation": async (context, _request, response) => {
-        const { org } = context.request.params;
+      "apps/get-org-installation": async (parsed, _request, response) => {
+        const { org } = parsed.params;
         const install = simulationStore.selectors.getAppInstallation(
           simulationStore.store.getState(),
           org,
         );
-        if (!install) return response.status(404).send("Not Found");
+        if (!install) return response.status(404).type("html").send("Not Found");
         return response.status(200).json(install);
-        // note that we can't use the return here because the schema has
-        // a nullable field that openapi-backend chokes on
-        // see https://github.com/typicode/openapi-backend/issues/747
-        // return { status: 200, json: install };
       },
       // GET /repos/{owner}/{repo}/installation - Get a repository installation for the authenticated app
-      "apps/get-repo-installation": async (context, _request, response) => {
-        const { owner, repo } = context.request.params;
+      "apps/get-repo-installation": async (parsed, _request, response) => {
+        const { owner, repo } = parsed.params;
         const install = simulationStore.selectors.getAppInstallation(
           simulationStore.store.getState(),
           owner,
           repo,
         );
-        if (!install) return response.status(404).send("Not Found");
+        if (!install) return response.status(404).type("html").send("Not Found");
         return response.status(200).json(install);
-        // note that we can't use the return here because the schema has
-        // a nullable field that openapi-backend chokes on
-        // see https://github.com/typicode/openapi-backend/issues/747
-        // return { status: 200, json: install };
       },
 
       // GET /orgs/{org}/repos
-      "repos/list-for-org": async (context, _request, response) => {
-        const { org } = context.request.params;
+      "repos/list-for-org": async (parsed, _request, response) => {
+        const { org } = parsed.params;
         const repos = simulationStore.selectors.allReposWithOrgs(
           simulationStore.store.getState(),
           org,
@@ -98,15 +93,15 @@ const handlers =
         return { status: 200, json: repos };
       },
       // L#29067 /repos/{owner}/{repo}/branches
-      "repos/list-branches": async (_context, _request, _response) => {
+      "repos/list-branches": async (_parsed, _request, _response) => {
         const branches = simulationStore.schema.branches.selectTableAsList(
           simulationStore.store.getState(),
         );
         return { status: 200, json: branches };
       },
       // GET /repos/{owner}/{repo}/commits/{ref}/status
-      "repos/get-combined-status-for-ref": async (context, request, response) => {
-        const { owner, repo, ref } = context.request.params;
+      "repos/get-combined-status-for-ref": async (parsed, request, response) => {
+        const { owner, repo, ref } = parsed.params;
         const commitStatus = commitStatusResponse({
           host: `${request.protocol}://${request.headers.host}`,
           owner,
@@ -116,8 +111,8 @@ const handlers =
         response.status(200).json(commitStatus);
       },
       // GET /repos/{owner}/{repo}/contents/{path}
-      "repos/get-content": async (context, request, response) => {
-        const { owner, repo, path } = context.request.params;
+      "repos/get-content": async (parsed, request, response) => {
+        const { owner, repo, path } = parsed.params;
         const blob = simulationStore.selectors.getBlob(
           simulationStore.store.getState(),
           owner,
@@ -138,8 +133,8 @@ const handlers =
         }
       },
       // GET /repos/{owner}/{repo}/git/blobs/{file_sha}
-      "git/get-blob": async (context, request, response) => {
-        const { owner, repo, file_sha } = context.request.params;
+      "git/get-blob": async (parsed, request, response) => {
+        const { owner, repo, file_sha } = parsed.params;
         const blob = simulationStore.selectors.getBlob(
           simulationStore.store.getState(),
           owner,
@@ -160,13 +155,8 @@ const handlers =
         }
       },
       // GET /repos/{owner}/{repo}/git/trees/{tree_sha}
-      "git/get-tree": async (_context, request, response) => {
-        const ownerParam = request.params.owner;
-        const repoParam = request.params.repo;
-        const refParam = request.params.ref;
-        const owner = Array.isArray(ownerParam) ? ownerParam[0] : ownerParam;
-        const repo = Array.isArray(repoParam) ? repoParam[0] : repoParam;
-        const ref = Array.isArray(refParam) ? refParam[0] : refParam;
+      "git/get-tree": async (parsed, request, response) => {
+        const { owner, repo, ref } = parsed.params;
         const blobs = simulationStore.selectors.getBlobAtOwnerRepo(
           simulationStore.store.getState(),
           owner,
@@ -187,7 +177,7 @@ const handlers =
       },
 
       // GET /user
-      "users/get-authenticated": async (_context, _request, response) => {
+      "users/get-authenticated": async (_parsed, _request, response) => {
         const users = simulationStore.schema.users.selectTableAsList(
           simulationStore.store.getState(),
         );
@@ -202,7 +192,7 @@ const handlers =
       },
 
       // GET /user/memberships/orgs
-      "orgs/list-memberships-for-authenticated-user": async (_context, _request, _response) => {
+      "orgs/list-memberships-for-authenticated-user": async (_parsed, _request, _response) => {
         const users = simulationStore.schema.users.selectTableAsList(
           simulationStore.store.getState(),
         );
@@ -231,15 +221,20 @@ export const openapi = (
   apiRoot: string,
   apiSchema: SchemaFile | string,
   openapiHandlers: ((simulationStore: ExtendedSimulationStore) => SimulationHandlers) | undefined,
+  generateTypes: OpenApiStartupGenerateTypesOptions | undefined,
+  strictSchemas: boolean | undefined,
 ) => [
   {
     document: getSchema(apiSchema),
     handlers: handlers(initialState, openapiHandlers),
     apiRoot,
-    additionalOptions: {
-      // starts up quicker and avoids the precompile step which throws a ton of errors
-      //  based on openapi-backend handling of GitHub schema
-      quick: true,
-    },
+    ...(generateTypes || strictSchemas
+      ? {
+          additionalOptions: {
+            ...(generateTypes ? { generateTypes } : {}),
+            ...(strictSchemas ? { strictSchemas: true } : {}),
+          },
+        }
+      : {}),
   },
 ];

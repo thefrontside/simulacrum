@@ -75,11 +75,11 @@ export function simulation(): FoundationSimulator<any> {
         document: [openapiSchemaFromRealEndpoint, openapiSchemaWithModificationsForSimulation],
         handlers({ store, schema, actions }) {
           return {
-            getDogs: (_c, _req, res) => {
+            getDogs: (_parsed, _req, res) => {
               let dogs = schema.boop.select(store.getState());
               res.status(200).json({ dogs });
             },
-            putDogs: (_c, _req, res) => {
+            putDogs: (_parsed, _req, res) => {
               store.dispatch(actions.batchUpdater([schema.boop.increment()]));
               res.sendStatus(200);
             },

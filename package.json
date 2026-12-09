@@ -35,6 +35,7 @@
   "devDependencies": {
     "@arethetypeswrong/core": "^0.18.3",
     "@types/node": "^24.13.2",
+    "effection": "catalog:",
     "oxfmt": "^0.43.0",
     "oxlint": "^1.70.0",
     "publint": "^0.3.21",

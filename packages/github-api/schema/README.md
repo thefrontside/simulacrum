@@ -6,6 +6,8 @@ This holds default schemas loaded into the simulator. There is intent that folks
 
 The REST API is generated through an OpenAPI spec published and updated at [github/rest-api-description](https://github.com/github/rest-api-description/tree/main/descriptions/api.github.com).
 
+The sync adds a `text/html` 404 response for the built-in organization and repository installation handlers. If you provide a custom schema that declares a 404 for these handlers, include that media type to match their response.
+
 ### GraphQL
 
 We hold two versions: the github.com version and the enterprise version.

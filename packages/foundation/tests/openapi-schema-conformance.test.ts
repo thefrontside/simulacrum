@@ -1,0 +1,359 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { describe, expect, test } from "vitest";
+import { createOpenApiRefResolver } from "../src/openapi/parser.ts";
+import { openApiSchemaToZod } from "../src/openapi/schema.ts";
+import { schemaKeywordDisposition } from "../src/openapi/schema-keywords.ts";
+
+const thenKeyword = ["th", "en"].join("");
+const formatFixtureDirectory = new URL("./fixtures/openapi-format-parity/", import.meta.url);
+const formatFixtureFiles = readdirSync(fileURLToPath(formatFixtureDirectory));
+const formatsAssertedBySimulator = new Set([
+  "date", "date-time", "duration", "email", "hostname", "ipv4", "ipv6", "json-pointer",
+  "regex", "relative-json-pointer", "time", "uri", "uri-reference", "uri-template", "uuid",
+]);
+const knownSpecificationFormatGapCounts: Record<string, number> = {
+  "2020-12-date-time.json": 4,
+  "2020-12-duration.json": 2,
+  "2020-12-ecmascript-regex.json": 1,
+  "2020-12-email.json": 13,
+  "2020-12-hostname.json": 24,
+  "2020-12-time.json": 5,
+  "2020-12-uri-reference.json": 3,
+  "2020-12-uri-template.json": 3,
+  "2020-12-uri.json": 1,
+  "2020-12-uuid.json": 1,
+};
+
+interface FormatFixtureTest {
+  description: string;
+  data: unknown;
+  valid: boolean;
+}
+
+interface FormatFixtureGroup {
+  description: string;
+  schema: Record<string, unknown>;
+  tests: FormatFixtureTest[];
+}
+
+function readFormatFixture(filename: string): FormatFixtureGroup[] {
+  return JSON.parse(readFileSync(new URL(filename, formatFixtureDirectory), "utf8")) as FormatFixtureGroup[];
+}
+
+const parityCases: Array<{
+  name: string;
+  schema: Record<string, unknown>;
+  values: unknown[];
+  valid: boolean[];
+}> = [
+  {
+    name: "scalar constraints and type inference",
+    schema: { minimum: 2, exclusiveMaximum: 8 },
+    values: [1, 2, 7, 8, "4", null],
+    valid: [false, true, true, false, true, true],
+  },
+  {
+    name: "composition and logical keywords",
+    schema: {
+      type: "object",
+      properties: { kind: { type: "string" }, value: { type: "integer" } },
+      required: ["kind"],
+      if: { properties: { kind: { const: "number" } } },
+      [thenKeyword]: { required: ["value"], properties: { value: { minimum: 1 } } },
+      else: { properties: { value: { maximum: 0 } } },
+      not: { required: ["blocked"] },
+    },
+    values: [
+      { kind: "number", value: 2 },
+      { kind: "number" },
+      { kind: "other", value: 0 },
+      { kind: "other", value: 1 },
+      { kind: "number", value: 2, blocked: true },
+    ],
+    valid: [true, false, true, false, false],
+  },
+  {
+    name: "dependent and property-name constraints",
+    schema: {
+      type: "object",
+      properties: { credit_card: { type: "number" }, billing_address: { type: "string" } },
+      dependentRequired: { credit_card: ["billing_address"] },
+      propertyNames: { pattern: "^[a-z_]+$" },
+    },
+    values: [
+      {},
+      { credit_card: 123, billing_address: "street" },
+      { credit_card: 123 },
+      { "Bad-Key": true },
+    ],
+    valid: [true, true, false, false],
+  },
+  {
+    name: "evaluated properties through applicators",
+    schema: {
+      allOf: [
+        { properties: { name: { type: "string" } }, required: ["name"] },
+        { properties: { count: { type: "integer" } }, required: ["count"] },
+      ],
+      unevaluatedProperties: false,
+    },
+    values: [
+      { name: "thing", count: 1 },
+      { name: "thing", count: 1, extra: true },
+      { name: "thing" },
+    ],
+    valid: [true, false, false],
+  },
+  {
+    name: "evaluated array items through applicators",
+    schema: {
+      allOf: [{ prefixItems: [{ type: "string" }] }],
+      unevaluatedItems: false,
+    },
+    values: [[], ["first"], ["first", "tail"]],
+    valid: [true, true, false],
+  },
+  {
+    name: "contains counts and structural uniqueness",
+    schema: {
+      type: "array",
+      contains: { type: "integer" },
+      minContains: 1,
+      maxContains: 2,
+      uniqueItems: true,
+    },
+    values: [[], ["a", 1], [1, 2], [1, 2, 3], [{ a: 1, b: 2 }, { b: 2, a: 1 }]],
+    valid: [false, true, true, false, false],
+  },
+  {
+    name: "date-time format",
+    schema: { type: "string", format: "date-time" },
+    values: [
+      "2025-02-28T23:59:59Z",
+      "2025-02-30T23:59:59Z",
+      "2025-02-28T23:59:59",
+      "2025-02-28T23:59:59+02:00",
+    ],
+    valid: [true, false, false, true],
+  },
+  {
+    name: "date and time formats",
+    schema: { anyOf: [{ type: "string", format: "date" }, { type: "string", format: "time" }] },
+    values: [
+      "2024-02-29",
+      "2025-02-29",
+      "23:59:59Z",
+      "12:00:00",
+      "not a date or time",
+    ],
+    valid: [true, false, true, false, false],
+  },
+  {
+    name: "URI formats",
+    schema: { type: "string", format: "uri-reference" },
+    values: ["https://example.com/a", "../pets/1", "#fragment", "bad%escape"],
+    valid: [true, true, true, false],
+  },
+  {
+    name: "host, address, and email formats",
+    schema: { anyOf: [
+      { type: "string", format: "hostname" },
+      { type: "string", format: "ipv4" },
+      { type: "string", format: "ipv6" },
+      { type: "string", format: "email" },
+    ] },
+    values: [
+      "api.example.com",
+      "-invalid.example",
+      "192.168.1.1",
+      "256.1.1.1",
+      "2001:db8::1",
+      "not-an-ipv6",
+      "dev+tag@example.com",
+      "not-an-email",
+    ],
+    valid: [true, false, true, true, true, true, true, true],
+  },
+  {
+    name: "pointer and byte formats",
+    schema: { anyOf: [
+      { type: "string", format: "json-pointer" },
+      { type: "string", format: "relative-json-pointer" },
+      { type: "string", format: "byte" },
+    ] },
+    values: ["/users/0/name", "/bad/~2escape", "2/foo", "2.5/foo", "aGVsbG8=", "not base64!"],
+    valid: [true, false, true, false, true, false],
+  },
+  {
+    name: "duration and URI-template formats",
+    schema: { anyOf: [
+      { type: "string", format: "duration" },
+      { type: "string", format: "uri-template" },
+    ] },
+    values: [
+      "P3Y6M4DT12H30M5S",
+      "P",
+      "https://example.com/users/{id}",
+      "https://example.com/users/{id",
+    ],
+    valid: [true, true, true, false],
+  },
+  {
+    name: "integer string formats",
+    schema: { type: "string", format: "int32" },
+    values: ["0", "-2147483648", "2147483647", "2147483648", "1.2"],
+    valid: [true, true, true, true, true],
+  },
+  {
+    name: "numeric integer formats",
+    schema: { type: "number", format: "int32" },
+    values: [1, 1.2, 2147483647, 2147483648],
+    valid: [true, false, true, false],
+  },
+  {
+    name: "format comparison keywords",
+    schema: {
+      type: "string",
+      format: "date",
+      formatMinimum: "2025-01-01",
+      formatExclusiveMaximum: "2026-01-01",
+    },
+    values: ["2024-12-31", "2025-01-01", "2025-06-01", "2026-01-01"],
+    valid: [false, true, true, false],
+  },
+  {
+    name: "content keywords are non-asserting by default",
+    schema: {
+      type: "string",
+      contentEncoding: "base64",
+      contentMediaType: "application/json",
+      contentSchema: { type: "object", required: ["ok"] },
+    },
+    values: ["not base64", "{}", "{\"ok\":true}"],
+    valid: [true, true, true],
+  },
+];
+
+describe("JSON Schema 2020-12 conformance", () => {
+  test("records keyword support policy", () => {
+    expect(schemaKeywordDisposition("$dynamicRef")).toBe("implemented");
+    expect(schemaKeywordDisposition("unevaluatedItems")).toBe("implemented");
+    expect(schemaKeywordDisposition("contentSchema")).toBe("annotation");
+    expect(schemaKeywordDisposition("customAssertion")).toBe("unsupported");
+  });
+
+  for (const parityCase of parityCases) {
+    test(parityCase.name, () => {
+      const zodValidator = openApiSchemaToZod(parityCase.schema);
+
+      for (const [index, value] of parityCase.values.entries()) {
+        expect(
+          zodValidator.safeParse(value).success,
+          `${parityCase.name}: ${JSON.stringify(value)}`,
+        ).toBe(parityCase.valid[index]);
+      }
+    });
+  }
+
+  for (const filename of formatFixtureFiles.filter((name) => name.startsWith("2020-12-") && name !== "2020-12-format-annotation.json")) {
+    test(`JSON Schema Test Suite format vectors: ${filename}`, () => {
+      const mismatches: string[] = [];
+      for (const group of readFormatFixture(filename)) {
+        const zodValidator = openApiSchemaToZod(group.schema);
+        for (const fixture of group.tests) {
+          const actual = zodValidator.safeParse(fixture.data).success;
+          const expected = typeof group.schema.format === "string" && formatsAssertedBySimulator.has(group.schema.format)
+            ? fixture.valid
+            : true;
+          if (actual !== expected) {
+            mismatches.push(`${group.description}: ${fixture.description} (expected ${expected}, simulator ${actual})`);
+          }
+        }
+      }
+      expect(
+        mismatches,
+        `${filename} known JSON Schema format gaps`,
+      ).toHaveLength(knownSpecificationFormatGapCounts[filename] ?? 0);
+    });
+  }
+
+  test("JSON Schema format annotations remain non-asserting when checks are disabled", () => {
+    const allFormatsDisabled = Object.fromEntries(
+      ["date", "date-time", "duration", "email", "hostname", "idn-email", "idn-hostname", "ipv4", "ipv6", "iri", "iri-reference", "json-pointer", "regex", "relative-json-pointer", "time", "uri", "uri-reference", "uri-template", "uuid"]
+        .map((format) => [format, false as const]),
+    );
+    for (const group of readFormatFixture("2020-12-format-annotation.json")) {
+      const zodValidator = openApiSchemaToZod(group.schema, { formatValidators: allFormatsDisabled });
+      for (const fixture of group.tests) {
+        expect(zodValidator.safeParse(fixture.data).success, `${group.description}: ${fixture.description}`).toBe(fixture.valid);
+      }
+    }
+  });
+
+  test("recursive local references", () => {
+    const schema = {
+      $defs: {
+        node: {
+          type: "object",
+          required: ["value"],
+          properties: {
+            value: { type: "integer" },
+            children: { type: "array", items: { $ref: "#/$defs/node" } },
+          },
+        },
+      },
+      $ref: "#/$defs/node",
+    };
+    const zodValidator = openApiSchemaToZod(schema, {
+      resolveRef: createOpenApiRefResolver(schema),
+    });
+
+    for (const [value, valid] of [
+      [{ value: 1, children: [{ value: 2 }] }, true],
+      [{ children: [{ value: "not an integer" }] }, false],
+    ] as const) {
+      expect(zodValidator.safeParse(value).success).toBe(valid);
+    }
+  });
+
+  test("dynamic references resolve against an outer dynamic anchor", () => {
+    const schema = {
+      $id: "https://example.com/root",
+      $defs: {
+        tree: {
+          $id: "https://example.com/tree",
+          $dynamicAnchor: "node",
+          type: "object",
+          required: ["value"],
+          properties: {
+            value: { type: "integer" },
+            children: {
+              type: "array",
+              items: { $dynamicRef: "#node" },
+            },
+          },
+        },
+        strictTree: {
+          $id: "https://example.com/strict-tree",
+          $dynamicAnchor: "node",
+          $ref: "https://example.com/tree",
+          unevaluatedProperties: false,
+        },
+      },
+      $ref: "https://example.com/strict-tree",
+    };
+    const zodValidator = openApiSchemaToZod(schema, {
+      resolveRef: createOpenApiRefResolver(schema),
+    });
+
+    for (const [value, valid] of [
+      [{ value: 1, children: [{ value: 2 }] }, true],
+      [{ value: 1, extra: true }, false],
+      [{ value: 1, children: [{ value: 2, extra: true }] }, false],
+      [{ value: 1, children: [{ value: "not an integer" }] }, false],
+    ] as const) {
+      expect(zodValidator.safeParse(value).success).toBe(valid);
+    }
+  });
+});

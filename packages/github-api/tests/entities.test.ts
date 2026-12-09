@@ -35,4 +35,13 @@ describe("initialState user fields", () => {
     expect(user.id).toBeGreaterThanOrEqual(1000);
     expect(user.email).toContain("@");
   });
+
+  it("generates branch commit URLs from the generated SHA", () => {
+    const parsed = minimalInitialState();
+    const [branch] = parsed.branches;
+
+    expect(branch.commit.url).toBe(
+      `https://api.github.com/repos/octocat/Hello-World/commits/${branch.commit.sha}`,
+    );
+  });
 });

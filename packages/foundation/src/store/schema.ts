@@ -15,6 +15,9 @@ export interface SimulationLog {
 
 export interface SimulationRoute {
   type: "JSON" | "OpenAPI" | "Explicit";
+  behavior?: "handler-backed" | "oas-generated" | "static-json";
+  operationId?: string;
+  validation?: boolean;
   url: string;
   method: "get" | "post" | "delete" | "patch";
   calls: number;

@@ -135,7 +135,7 @@ let document = [openapiSchemaFromRealEndpoint, openapiSchemaWithModificationsFor
 
 function handlers(simulationStore: ExtendedSimulationStore): SimulationHandlers {
   return {
-    getDogs: (_c, _request, response, _next, routeMetadata) => {
+    getDogs: (_parsed, _request, response, _next, routeMetadata) => {
       let dogs = simulationStore.schema.dogs.select(simulationStore.store.getState());
       if (routeMetadata.defaultCode === 200) {
         response.status(200).json({ dogs });
@@ -143,20 +143,20 @@ function handlers(simulationStore: ExtendedSimulationStore): SimulationHandlers 
         response.sendStatus(routeMetadata.defaultCode);
       }
     },
-    putDogs: (_c, _req, response) => {
+    putDogs: (_parsed, _req, response) => {
       simulationStore.store.dispatch(
         simulationStore.actions.batchUpdater([simulationStore.schema.dogs.increment()]),
       );
       response.status(200).send(`added 1 dog`);
     },
-    putPuppies: (_c, request, response) => {
+    putPuppies: (_parsed, request, response) => {
       let rawQuantity = request.query.quantity as string;
       let quantity = parseInt(rawQuantity, 10);
       console.dir({ quantity });
       simulationStore.store.dispatch(simulationStore.actions.addLotsOfDogs({ quantity }));
       response.status(200).send(`added ${quantity} ${quantity === 1 ? "dog" : "dogs"}`);
     },
-    perfectDogQuantity: (_c, request, response) => {
+    perfectDogQuantity: (_parsed, request, response) => {
       let numbers = (((request?.query?.numbers as string) ?? "").split(",") ?? []).map((n) =>
         parseInt(n, 10),
       );
@@ -166,8 +166,8 @@ function handlers(simulationStore: ExtendedSimulationStore): SimulationHandlers 
       );
       response.status(200).json({ dogs });
     },
-    triggerWebhook: (c, _request, response) => {
-      simulationStore.store.dispatch(simulationStore.actions.webhooks.onTest(c.request.body));
+    triggerWebhook: (parsed, _request, response) => {
+      simulationStore.store.dispatch(simulationStore.actions.webhooks.onTest(parsed.body as any));
       response.status(200).json({ status: "ok" });
     },
   };

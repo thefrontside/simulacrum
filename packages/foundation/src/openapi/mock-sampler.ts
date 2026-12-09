@@ -1,0 +1,361 @@
+import { faker } from "@faker-js/faker";
+import { createOpenApiRefResolver, type OpenApiDocument } from "./parser.ts";
+import { openApiSchemaToZod } from "./schema.ts";
+
+const skipSample = Symbol("skip sample");
+
+interface SamplingContext {
+  document: OpenApiDocument;
+  resolveRef: (ref: string, baseUri?: string) => unknown;
+  depth: number;
+  baseUri?: string | undefined;
+  refs: Set<string>;
+  propertyName?: string;
+}
+
+export function sampleOpenApiSchema(schema: unknown, document: OpenApiDocument): unknown {
+  const resolveRef = createOpenApiRefResolver(document);
+  const validator = openApiSchemaToZod(schema, { resolveRef });
+  let candidate: unknown = {};
+  let lastError: string | undefined;
+
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    candidate = generate(schema, {
+      document,
+      resolveRef,
+      depth: 0,
+      refs: new Set(),
+    });
+    const parsed = validator.safeParse(candidate);
+    if (parsed.success) return parsed.data;
+    lastError = parsed.error.issues
+      .map((issue) => `${issue.path.join(".") || "<root>"}: ${issue.message}`)
+      .join("; ");
+  }
+
+  throw new Error(
+    `Unable to generate a valid mock after 8 attempts${lastError ? `: ${lastError}` : ""}`,
+  );
+}
+
+function generate(schema: any, context: SamplingContext): unknown {
+  if (schema === false) return null;
+  if (schema === true || !schema || typeof schema !== "object") return {};
+  if (context.depth > 12) return fallbackForType(inferType(schema));
+
+  const baseUri = resolveBaseUri(schema.$id, context.baseUri);
+  const scoped = { ...context, depth: context.depth + 1, baseUri };
+
+  if (typeof schema.$ref === "string" || typeof schema.$dynamicRef === "string") {
+    const ref = schema.$ref ?? schema.$dynamicRef;
+    if (scoped.refs.has(ref) && scoped.depth > 4) return skipSample;
+    const target = context.resolveRef(ref, baseUri);
+    if (!target) return {};
+    const siblings = { ...schema };
+    delete siblings.$ref;
+    delete siblings.$dynamicRef;
+    return generate(mergeSchemas(target, siblings), {
+      ...scoped,
+      refs: new Set([...scoped.refs, ref]),
+    });
+  }
+
+  if (schema.const !== undefined) return schema.const;
+  if (Array.isArray(schema.examples) && schema.examples.length > 0) {
+    return faker.helpers.arrayElement(schema.examples);
+  }
+  if (schema.example !== undefined) return schema.example;
+  if (schema.default !== undefined) return schema.default;
+  if (Array.isArray(schema.enum) && schema.enum.length > 0) {
+    return faker.helpers.arrayElement(schema.enum);
+  }
+
+  if (Array.isArray(schema.allOf)) {
+    const composed = schema.allOf.reduce((merged: unknown, part: unknown) => mergeSchemas(merged, part), schema);
+    delete composed.allOf;
+    return generate(composed, scoped);
+  }
+  if (Array.isArray(schema.oneOf) && schema.oneOf.length > 0) {
+    const siblings = { ...schema };
+    delete siblings.oneOf;
+    return generate(mergeSchemas(siblings, faker.helpers.arrayElement(schema.oneOf)), scoped);
+  }
+  if (Array.isArray(schema.anyOf) && schema.anyOf.length > 0) {
+    const siblings = { ...schema };
+    delete siblings.anyOf;
+    return generate(mergeSchemas(siblings, faker.helpers.arrayElement(schema.anyOf)), scoped);
+  }
+
+  if (Array.isArray(schema.type)) {
+    const nonNullTypes = schema.type.filter((type: unknown) => type !== "null");
+    if (nonNullTypes.length === 0) return null;
+    if (schema.type.includes("null") && faker.number.int({ min: 0, max: 9 }) === 0) return null;
+    return generate({ ...schema, type: faker.helpers.arrayElement(nonNullTypes) }, scoped);
+  }
+
+  switch (inferType(schema)) {
+    case "object":
+      return generateObject(schema, scoped);
+    case "array":
+      return generateArray(schema, scoped);
+    case "string":
+      return generateString(schema, scoped);
+    case "integer":
+      return generateNumber(schema, true);
+    case "number":
+      return generateNumber(schema, false);
+    case "boolean":
+      return faker.datatype.boolean();
+    case "null":
+      return null;
+    default:
+      return {};
+  }
+}
+
+function generateObject(schema: any, context: SamplingContext): Record<string, unknown> {
+  const properties = schema.properties && typeof schema.properties === "object"
+    ? Object.entries(schema.properties)
+    : [];
+  const required = new Set<string>(Array.isArray(schema.required) ? schema.required.map(String) : []);
+  const result: Record<string, unknown> = {};
+
+  for (const [name, propertySchema] of properties) {
+    if (
+      !required.has(name) &&
+      schema.minProperties === undefined &&
+      faker.number.int({ min: 0, max: 4 }) === 0
+    ) continue;
+    const value = generate(propertySchema, { ...context, propertyName: name });
+    if (value === skipSample && !required.has(name)) continue;
+    result[name] = value === skipSample ? {} : value;
+  }
+
+  for (const name of required) {
+    if (!(name in result) && !(name in (schema.properties ?? {}))) result[name] = faker.lorem.word();
+  }
+
+  if (schema.additionalProperties && typeof schema.additionalProperties === "object") {
+    const key = schema.additionalProperties["x-additionalPropertiesName"] || "property";
+    result[`${key}1`] = generate(schema.additionalProperties, { ...context, propertyName: `${key}1` });
+  }
+
+  if (typeof schema.maxProperties === "number" && Object.keys(result).length > schema.maxProperties) {
+    for (const key of Object.keys(result).reverse()) {
+      if (Object.keys(result).length <= schema.maxProperties) break;
+      if (!required.has(key)) delete result[key];
+    }
+  }
+  return result;
+}
+
+function generateArray(schema: any, context: SamplingContext): unknown[] {
+  const prefixItems = Array.isArray(schema.prefixItems) ? schema.prefixItems : [];
+  const minItems = Math.max(0, Number.isInteger(schema.minItems) ? schema.minItems : 0);
+  const maxItems = Number.isInteger(schema.maxItems)
+    ? Math.max(0, schema.maxItems)
+    : Number.POSITIVE_INFINITY;
+  const length = Math.max(prefixItems.length, minItems, minItems === 0 && maxItems > 0 ? 1 : 0);
+  if (length > 1000) {
+    throw new Error(`Cannot generate an array with ${length} items (limit is 1000)`);
+  }
+  if (length > maxItems) {
+    throw new Error(`Cannot generate an array with ${length} items because maxItems is ${maxItems}`);
+  }
+  const result: unknown[] = [];
+
+  for (let index = 0; index < length; index += 1) {
+    const itemSchema = prefixItems[index] ?? schema.items ?? schema.contains;
+    if (itemSchema === undefined || itemSchema === false) break;
+    const value = generate(itemSchema, context);
+    if (value !== skipSample) result.push(value);
+  }
+  return result;
+}
+
+function generateString(schema: any, context: SamplingContext): string {
+  const min = Math.max(0, Number(schema.minLength) || 0);
+  const max = Number.isFinite(schema.maxLength) ? Math.max(0, schema.maxLength) : 256;
+  const format = schema.format;
+  const propertyName = (context.propertyName ?? "").toLowerCase();
+  let value: string;
+
+  if (typeof schema.pattern === "string") {
+    try {
+      value = faker.helpers.fromRegExp(schema.pattern);
+    } catch {
+      value = faker.string.alphanumeric({ length: Math.max(min, 1) });
+    }
+  } else {
+    switch (format) {
+      case "email":
+      case "idn-email":
+        value = faker.internet.email();
+        break;
+      case "date":
+        value = faker.date.recent().toISOString().slice(0, 10);
+        break;
+      case "date-time":
+      case "iso-date-time":
+        value = faker.date.recent().toISOString();
+        break;
+      case "time":
+        value = faker.date.recent().toISOString().slice(11);
+        break;
+      case "iso-time":
+        value = faker.date.recent().toISOString().slice(11, 19);
+        break;
+      case "uuid":
+        value = faker.string.uuid();
+        break;
+      case "hostname":
+        value = faker.internet.domainName();
+        break;
+      case "idn-hostname":
+        value = faker.internet.domainName();
+        break;
+      case "uri":
+      case "url":
+      case "iri":
+        value = faker.internet.url();
+        break;
+      case "uri-reference":
+      case "iri-reference":
+        value = `/${faker.word.words(2).replaceAll(" ", "/")}`;
+        break;
+      case "uri-template":
+        value = `https://example.com/{${faker.word.sample()}}`;
+        break;
+      case "ipv4":
+        value = faker.internet.ipv4();
+        break;
+      case "ipv6":
+        value = faker.internet.ipv6();
+        break;
+      case "json-pointer":
+        value = `/${faker.word.sample()}/${faker.word.sample()}`;
+        break;
+      case "relative-json-pointer":
+        value = `1/${faker.word.sample()}`;
+        break;
+      case "duration":
+        value = `PT${faker.number.int({ min: 1, max: 23 })}H`;
+        break;
+      case "byte":
+        value = Buffer.from(faker.string.alphanumeric(12)).toString("base64");
+        break;
+      case "password":
+        value = faker.internet.password({ length: Math.max(8, min) });
+        break;
+      default:
+        value = propertyString(propertyName) ?? faker.lorem.words({ min: 1, max: 4 });
+    }
+  }
+
+  if (value.length < min) value += faker.string.alpha({ length: min - value.length });
+  if (value.length > max) value = value.slice(0, max);
+  return value;
+}
+
+function propertyString(name: string): string | undefined {
+  if (/(^|[_-])email$/.test(name)) return faker.internet.email();
+  if (/(^|[_-])(first_?name|given_?name)$/.test(name)) return faker.person.firstName();
+  if (/(^|[_-])(last_?name|family_?name)$/.test(name)) return faker.person.lastName();
+  if (/(^|[_-])(full_?name|name)$/.test(name)) return faker.person.fullName();
+  if (/(^|[_-])(username|login)$/.test(name)) return faker.internet.username();
+  if (/(^|[_-])(url|uri|website)$/.test(name)) return faker.internet.url();
+  if (/(^|[_-])(description|bio|summary|content)$/.test(name)) return faker.lorem.sentence();
+  return undefined;
+}
+
+function generateNumber(schema: any, integer: boolean): number {
+  let min = typeof schema.minimum === "number" ? schema.minimum : Number.NEGATIVE_INFINITY;
+  let max = typeof schema.maximum === "number" ? schema.maximum : Number.POSITIVE_INFINITY;
+  if (typeof schema.exclusiveMinimum === "number") {
+    min = Math.max(min, schema.exclusiveMinimum + (integer ? 1 : Number.EPSILON));
+  }
+  if (typeof schema.exclusiveMaximum === "number") {
+    max = Math.min(max, schema.exclusiveMaximum - (integer ? 1 : Number.EPSILON));
+  }
+  if (schema.format === "int32") {
+    min = Math.max(min, -2147483648);
+    max = Math.min(max, 2147483647);
+  }
+
+  if (integer) {
+    min = Math.ceil(min);
+    max = Math.floor(max);
+  }
+  if (!Number.isFinite(min)) min = integer ? 0 : -100;
+  if (!Number.isFinite(max)) max = integer ? Math.max(min, 100) : Math.max(min, 100);
+  if (max < min) return min;
+
+  const multipleOf = Number(schema.multipleOf);
+  if (multipleOf > 0 && Number.isFinite(multipleOf)) {
+    const low = Math.ceil(min / multipleOf);
+    const high = Math.floor(max / multipleOf);
+    if (high >= low) {
+      const multiple = integer
+        ? faker.number.int({ min: low, max: high })
+        : faker.number.float({ min: low, max: high, fractionDigits: 0 });
+      return multiple * multipleOf;
+    }
+  }
+
+  return integer
+    ? faker.number.int({ min: Math.ceil(min), max: Math.floor(max) })
+    : faker.number.float({ min, max, fractionDigits: 2 });
+}
+
+function inferType(schema: any): string {
+  if (typeof schema.type === "string") return schema.type;
+  if (schema.properties || schema.required || schema.additionalProperties !== undefined) return "object";
+  if (schema.items !== undefined || schema.prefixItems !== undefined) return "array";
+  if (schema.format === "int32" || schema.format === "int64") return "number";
+  if (schema.format || schema.pattern !== undefined || schema.minLength !== undefined || schema.maxLength !== undefined) return "string";
+  if (["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"].some((key) => schema[key] !== undefined)) return "number";
+  return "any";
+}
+
+function fallbackForType(type: string): unknown {
+  switch (type) {
+    case "object": return {};
+    case "array": return [];
+    case "string": return "";
+    case "number":
+    case "integer": return 0;
+    case "boolean": return false;
+    case "null": return null;
+    default: return {};
+  }
+}
+
+function mergeSchemas(left: any, right: any): Record<string, any> {
+  const merged = { ...(left && typeof left === "object" ? left : {}), ...(right && typeof right === "object" ? right : {}) };
+  if (left?.properties || right?.properties) {
+    merged.properties = { ...left?.properties, ...right?.properties };
+  }
+  if (left?.required || right?.required) {
+    merged.required = [...new Set([...(left?.required ?? []), ...(right?.required ?? [])])];
+  }
+  for (const keyword of ["minimum", "exclusiveMinimum", "minLength", "minItems", "minProperties"]) {
+    if (typeof left?.[keyword] === "number" && typeof right?.[keyword] === "number") {
+      merged[keyword] = Math.max(left[keyword], right[keyword]);
+    }
+  }
+  for (const keyword of ["maximum", "exclusiveMaximum", "maxLength", "maxItems", "maxProperties"]) {
+    if (typeof left?.[keyword] === "number" && typeof right?.[keyword] === "number") {
+      merged[keyword] = Math.min(left[keyword], right[keyword]);
+    }
+  }
+  return merged;
+}
+
+function resolveBaseUri(id: unknown, baseUri: string | undefined): string | undefined {
+  if (typeof id !== "string") return baseUri;
+  try {
+    return new URL(id, baseUri ?? "https://simulator.invalid/openapi-root").href;
+  } catch {
+    return baseUri;
+  }
+}

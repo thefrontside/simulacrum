@@ -1,7 +1,9 @@
 import {
   createFoundationSimulationServer,
+  type OpenApiHandlersFor,
+  type OpenApiStartupGenerateTypesOptions,
   type SimulationHandlers,
-  type FoundationSimulator,
+  type FoundationSimulatorWithTypeGeneration,
   type SimulationStore as FoundationSimulationStore,
 } from "@simulacrum/foundation-simulator";
 
@@ -17,17 +19,24 @@ import type { SchemaFile } from "./utils.ts";
 
 export type InitialState = GitHubInitialStore;
 
+export type GitHubOpenApiHandlers<RestDocument> = SimulationHandlers &
+  OpenApiHandlersFor<RestDocument>;
+
 type FoundationRouter = Parameters<
   NonNullable<Parameters<typeof createFoundationSimulationServer>[0]["extendRouter"]>
 >[0];
 
-export type GitHubSimulatorArgs = {
+export type GitHubSimulatorArgs<RestDocument = unknown> = {
   initialState?: GitHubInitialStore;
   apiUrl?: string;
   apiSchema?: SchemaFile | string;
+  generateTypes?: OpenApiStartupGenerateTypesOptions;
+  strictSchemas?: boolean;
   extend?: {
     extendStore?: GitHubExtendStoreInput;
-    openapiHandlers?: (simulationStore: ExtendedSimulationStore) => SimulationHandlers;
+    openapiHandlers?: (
+      simulationStore: ExtendedSimulationStore,
+    ) => GitHubOpenApiHandlers<RestDocument>;
     extendRouter?: (router: FoundationRouter, simulationStore: ExtendedSimulationStore) => void;
   };
 };
@@ -46,9 +55,9 @@ type _GitHubSelectors =
     ? Sel
     : never;
 
-export const simulation = (
-  args: GitHubSimulatorArgs = {},
-): FoundationSimulator<ExtendedSimulationStore> => {
+export const simulation = <RestDocument = unknown>(
+  args: GitHubSimulatorArgs<RestDocument> = {},
+): FoundationSimulatorWithTypeGeneration<ExtendedSimulationStore> => {
   const parsedInitialState = !args?.initialState
     ? undefined
     : gitubInitialStoreSchema.parse(args?.initialState);
@@ -64,6 +73,8 @@ export const simulation = (
       args?.apiUrl ?? "/",
       args?.apiSchema ?? "api.github.com.json",
       args?.extend?.openapiHandlers,
+      args?.generateTypes,
+      args?.strictSchemas,
     ),
   })();
 };

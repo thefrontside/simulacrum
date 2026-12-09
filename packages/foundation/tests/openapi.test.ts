@@ -1,0 +1,1536 @@
+import { describe, expect, test, vi } from "vitest";
+import { z } from "zod";
+import { appendFile, mkdtemp, readFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import {
+  buildRequestValidators,
+  generateOpenApiTypes,
+  mockResponseForOperation,
+  openApiSchemaToZod,
+  parseOpenApiSpec,
+} from "../src/openapi/index.ts";
+import type { OpenApiHandlersFor, SimulationHandlers } from "../src/index.ts";
+import { createFoundationSimulationServer } from "../src/index.ts";
+import type { Operation } from "../src/openapi/parser.ts";
+
+type RouteInventory = { routes: { path: string; detailUrl: string }[] };
+
+const typedOpenApiDocument = {
+  openapi: "3.1.0",
+  components: {
+    schemas: {
+      Pet: {
+        type: "object",
+        required: ["id", "tags"],
+        properties: {
+          id: { type: "integer" },
+          tags: { type: "array", items: { type: "string" } },
+        },
+      },
+      PetInput: {
+        type: "object",
+        required: ["name"],
+        properties: { name: { type: "string" } },
+      },
+    },
+    parameters: {
+      PetId: {
+        name: "id",
+        in: "path",
+        required: true,
+        schema: { type: "integer" },
+      },
+    },
+    requestBodies: {
+      PetInput: {
+        required: true,
+        content: { "application/json": { schema: { $ref: "#/components/schemas/PetInput" } } },
+      },
+    },
+    responses: {
+      Pet: {
+        description: "A pet",
+        content: { "application/json": { schema: { $ref: "#/components/schemas/Pet" } } },
+      },
+    },
+  },
+  paths: {
+    "/pets/{id}": {
+      get: {
+        operationId: "get-pet",
+        parameters: [{ $ref: "#/components/parameters/PetId" }],
+        requestBody: { $ref: "#/components/requestBodies/PetInput" },
+        responses: { 200: { $ref: "#/components/responses/Pet" } },
+      },
+    },
+  },
+} as const;
+
+const typedHandlers: OpenApiHandlersFor<typeof typedOpenApiDocument> = {
+  "get-pet": (parsed) => ({
+    status: 200,
+    json: {
+      id: parsed.params.id,
+      tags: [parsed.body.name],
+    },
+  }),
+};
+
+const invalidTypedHandlers: OpenApiHandlersFor<typeof typedOpenApiDocument> = {
+  // @ts-expect-error The response schema requires a numeric id.
+  "get-pet": () => ({
+    status: 200,
+    json: {
+      id: "not-a-number",
+      tags: [],
+    },
+  }),
+};
+
+void typedHandlers;
+void invalidTypedHandlers;
+
+const compatibleHandlers: SimulationHandlers = typedHandlers;
+void compatibleHandlers;
+
+const inheritedOptionalDocument = {
+  paths: {
+    "/orgs/{org}/items": {
+      parameters: [{
+        name: "org",
+        in: "path",
+        required: true,
+        schema: { type: "integer" },
+      }],
+      post: {
+        operationId: "create-item",
+        requestBody: {
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["name"],
+                properties: { name: { type: "string" } },
+              },
+            },
+          },
+        },
+        responses: { 200: { description: "ok" } },
+      },
+    },
+  },
+} as const;
+
+const inheritedOptionalHandlers: OpenApiHandlersFor<typeof inheritedOptionalDocument> = {
+  "create-item": (parsed) => {
+    const org: number = parsed.params.org;
+    const body: { name: string } | undefined = parsed.body;
+    // @ts-expect-error Optional request bodies may be absent.
+    const requiredName: string = parsed.body.name;
+    void org;
+    void body;
+    void requiredName;
+  },
+};
+void inheritedOptionalHandlers;
+
+describe("OpenAPI request and schema support", () => {
+  test("generates schema-constrained Faker mock responses while preserving examples", () => {
+    const schema = {
+      type: "object",
+      required: ["name", "email", "age", "role", "tags"],
+      properties: {
+        name: { type: "string", minLength: 3 },
+        email: { type: "string", format: "email" },
+        age: { type: "integer", minimum: 18, maximum: 99 },
+        role: { type: "string", enum: ["admin", "member"] },
+        tags: { type: "array", minItems: 2, maxItems: 2, items: { type: "string" } },
+      },
+    };
+    const operation: Operation = {
+      operationId: undefined,
+      method: "get",
+      path: "/",
+      parameters: [],
+      responses: {
+        "200": {
+          description: "Generated response",
+          content: { "application/json": { schema } },
+        },
+      },
+    };
+    const document = { openapi: "3.1.0", info: { title: "test", version: "1" }, paths: {} } as any;
+    const { mock } = mockResponseForOperation(operation, document, 200);
+    const generated = mock as any;
+
+    expect(openApiSchemaToZod(schema).safeParse(generated).success).toBe(true);
+    expect(generated).toMatchObject({
+      name: expect.any(String),
+      email: expect.stringMatching(/@/),
+      role: expect.stringMatching(/^(admin|member)$/),
+      tags: expect.arrayContaining([expect.any(String)]),
+    });
+    expect(generated.age).toBeGreaterThanOrEqual(18);
+    expect(generated.age).toBeLessThanOrEqual(99);
+    expect(generated.tags).toHaveLength(2);
+
+    const example = { message: "documented example" };
+    const withExample = mockResponseForOperation({
+      ...operation,
+      responses: {
+        "200": {
+          description: "Example response",
+          content: { "application/json": { schema, example } },
+        },
+      },
+    }, document, 200);
+    expect(withExample.mock).toBe(example);
+  });
+
+  test("honors generated array minimums and reports impossible mock schemas", () => {
+    const document = { openapi: "3.1.0", info: { title: "test", version: "1" }, paths: {} } as any;
+    const operation = (schema: unknown): Operation => ({
+      operationId: undefined,
+      method: "get",
+      path: "/",
+      parameters: [],
+      responses: {
+        "200": {
+          description: "Generated",
+          content: { "application/json": { schema } },
+        },
+      },
+    });
+
+    const generated = mockResponseForOperation(
+      operation({ type: "array", minItems: 13, items: { type: "string" } }),
+      document,
+    );
+    expect(generated.mock).toHaveLength(13);
+    expect(openApiSchemaToZod({ type: "array", minItems: 13, items: { type: "string" } })
+      .safeParse(generated.mock).success).toBe(true);
+
+    expect(() => mockResponseForOperation(operation(false), document))
+      .toThrow(/Unable to generate a valid mock/);
+    expect(() => mockResponseForOperation(
+      operation({ type: "array", minItems: 13, maxItems: 12, items: { type: "string" } }),
+      document,
+    )).toThrow(/Unable to generate a valid mock|Cannot generate an array/);
+  });
+
+  test("generates mocks from references and composed schemas", () => {
+    const document = {
+      openapi: "3.1.0",
+      info: { title: "test", version: "1" },
+      paths: {},
+      components: {
+        schemas: {
+          Identity: {
+            type: "object",
+            required: ["id"],
+            properties: { id: { type: "integer", minimum: 10 } },
+          },
+        },
+      },
+    } as any;
+    const schema = {
+      allOf: [
+        { $ref: "#/components/schemas/Identity" },
+        {
+          type: "object",
+          required: ["email", "kind"],
+          properties: {
+            email: { type: "string", format: "email" },
+            kind: { oneOf: [{ const: "person" }, { const: "organization" }] },
+          },
+        },
+      ],
+    };
+    const operation: Operation = {
+      operationId: undefined,
+      method: "get",
+      path: "/",
+      parameters: [],
+      responses: {
+        "200": {
+          description: "Composed response",
+          content: { "application/json": { schema } },
+        },
+      },
+    };
+
+    const { mock } = mockResponseForOperation(operation, document, 200);
+    expect(openApiSchemaToZod(schema, {
+      resolveRef: (ref) => {
+        if (ref === "#/components/schemas/Identity") return document.components.schemas.Identity;
+      },
+    }).safeParse(mock).success).toBe(true);
+    expect(mock).toMatchObject({
+      id: expect.any(Number),
+      email: expect.stringMatching(/@/),
+      kind: expect.stringMatching(/^(person|organization)$/),
+    });
+    expect((mock as any).id).toBeGreaterThanOrEqual(10);
+  });
+
+  test("parses OAS 3.1 documents and coerces parameter values", async () => {
+    const document = {
+      openapi: "3.1.0",
+      info: { title: "3.1 API", version: "1.0.0" },
+      jsonSchemaDialect: "https://json-schema.org/draft/2020-12/schema",
+      paths: {
+        "/items/{id}": {
+          get: {
+            operationId: "getItem",
+            parameters: [
+              { name: "id", in: "path", required: true, schema: { type: "integer" } },
+              { name: "active", in: "query", schema: { type: "boolean" } },
+              { name: "X-Mode", in: "header", required: true, schema: { type: "string" } },
+              { name: "session", in: "cookie", schema: { type: "string" } },
+            ],
+            responses: { "200": { description: "ok" } },
+          },
+        },
+      },
+    };
+
+    const parsed = await parseOpenApiSpec(document);
+    const operation = parsed.routes.get("get:/items/:id")?.operation;
+    expect(operation?.operationId).toBe("getItem");
+
+    const validators = buildRequestValidators(operation as Operation);
+    const result = validators?.safeParse({
+      params: { id: "42" },
+      query: { active: "false" },
+      headers: { "x-mode": "simulation" },
+      cookies: { session: "abc" },
+      body: undefined,
+      contentType: undefined,
+    });
+
+    expect(result?.success).toBe(true);
+    if (result?.success) {
+      expect(result.data.params.id).toBe(42);
+      expect(result.data.query.active).toBe(false);
+      expect(result.data.headers["x-mode"]).toBe("simulation");
+      expect(result.data.cookies.session).toBe("abc");
+    }
+  });
+
+  test("validates form-encoded request bodies", () => {
+    const operation: Operation = {
+      operationId: "submit",
+      method: "post",
+      path: "/submit",
+      parameters: [],
+      requestBody: {
+        required: true,
+        content: {
+          "application/x-www-form-urlencoded": {
+            schema: {
+              type: "object",
+              required: ["name"],
+              properties: { name: { type: "string" }, count: { type: "integer" } },
+            },
+          },
+        },
+      },
+      responses: {},
+    };
+
+    const result = buildRequestValidators(operation)?.safeParse({
+      params: {},
+      query: {},
+      headers: {},
+      cookies: {},
+      body: { name: "test", count: "3" },
+      contentType: "application/x-www-form-urlencoded; charset=utf-8",
+    });
+
+    expect(result?.success).toBe(true);
+    if (result?.success) expect(result.data.body).toEqual({ name: "test", count: 3 });
+  });
+
+  test("rejects a request body with a declared but unsupported content type", () => {
+    const operation: Operation = {
+      operationId: "submit",
+      method: "post",
+      path: "/submit",
+      parameters: [],
+      requestBody: {
+        required: true,
+        content: { "application/json": { schema: { type: "object" } } },
+      },
+      responses: {},
+    };
+
+    const result = buildRequestValidators(operation)?.safeParse({
+      params: {},
+      query: {},
+      headers: {},
+      cookies: {},
+      body: { value: 1 },
+      contentType: "text/plain",
+    });
+
+    expect(result?.success).toBe(false);
+  });
+
+  test("supports OAS 3.1 type unions and exact oneOf semantics", () => {
+    const nullable = openApiSchemaToZod({ type: ["string", "null"] });
+    expect(nullable.safeParse(null).success).toBe(true);
+    expect(nullable.safeParse("value").success).toBe(true);
+
+    const oneOf = openApiSchemaToZod({
+      oneOf: [
+        { type: "object", required: ["id"], properties: { id: { type: "string" } } },
+        { type: "object", required: ["name"], properties: { name: { type: "string" } } },
+      ],
+    });
+
+    expect(oneOf.safeParse({ id: "1" }).success).toBe(true);
+    expect(oneOf.safeParse({ name: "one" }).success).toBe(true);
+    expect(oneOf.safeParse({ id: "1", name: "one" }).success).toBe(false);
+  });
+
+  test("supports logical, dependency, property-name, and contains keywords", () => {
+    const thenKeyword = ["th", "en"].join("");
+    const logicalSchema: Record<string, any> = {
+      type: "object",
+      properties: { kind: { type: "string" }, value: { type: "number" }, label: { type: "string" } },
+      dependentRequired: { value: ["label"] },
+      dependentSchemas: { kind: { required: ["value"] } },
+      propertyNames: { pattern: "^[a-z]+$" },
+      if: { properties: { kind: { const: "number" } }, required: ["kind"] },
+      else: { properties: { value: { type: "number", maximum: 0 } } },
+      not: { required: ["blocked"] },
+    };
+    logicalSchema[thenKeyword] = { properties: { value: { type: "number", minimum: 1 } } };
+    const logical = openApiSchemaToZod(logicalSchema);
+
+    expect(logical.safeParse({ kind: "number", value: 2, label: "ok" }).success).toBe(true);
+    expect(logical.safeParse({ kind: "number", value: 0, label: "ok" }).success).toBe(false);
+    expect(logical.safeParse({ value: 1 }).success).toBe(false);
+    expect(logical.safeParse({ "Invalid-Key": true }).success).toBe(false);
+    expect(logical.safeParse({ blocked: true }).success).toBe(false);
+
+    const contains = openApiSchemaToZod({
+      type: "array",
+      contains: { type: "number" },
+      minContains: 2,
+      maxContains: 2,
+    });
+    expect(contains.safeParse([1, "a", 2]).success).toBe(true);
+    expect(contains.safeParse([1]).success).toBe(false);
+    expect(contains.safeParse([1, 2, 3]).success).toBe(false);
+
+    const uniqueObjects = openApiSchemaToZod({ type: "array", uniqueItems: true });
+    expect(uniqueObjects.safeParse([{ a: 1, b: 2 }, { b: 2, a: 1 }]).success).toBe(false);
+  });
+
+  test("validates OpenAPI tuple arrays and rest-item schemas", () => {
+    const tuple = openApiSchemaToZod({
+      type: "array",
+      prefixItems: [{ type: "string" }, { type: "integer" }],
+      items: { type: "boolean" },
+      minItems: 1,
+      maxItems: 3,
+    });
+    expect(tuple.safeParse([]).success).toBe(false);
+    expect(tuple.safeParse(["name"]).success).toBe(true);
+    expect(tuple.safeParse(["name", 1, true]).success).toBe(true);
+    expect(tuple.safeParse(["name", 1, "not boolean"]).success).toBe(false);
+
+    const closedTuple = openApiSchemaToZod({
+      type: "array",
+      prefixItems: [{ type: "string" }],
+      items: false,
+    });
+    expect(closedTuple.safeParse([]).success).toBe(true);
+    expect(closedTuple.safeParse(["name"]).success).toBe(true);
+    expect(closedTuple.safeParse(["name", "extra"]).success).toBe(false);
+  });
+
+  test("tracks evaluated properties and items through schema composition", () => {
+    const composedObject = openApiSchemaToZod({
+      allOf: [
+        {
+          properties: { name: { type: "string" } },
+          required: ["name"],
+        },
+        {
+          properties: { count: { type: "integer" } },
+          required: ["count"],
+        },
+      ],
+      unevaluatedProperties: false,
+    });
+    expect(composedObject.safeParse({ name: "item", count: 2 }).success).toBe(true);
+    expect(composedObject.safeParse({ name: "item", count: 2, extra: true }).success).toBe(false);
+
+    const composedUnion = openApiSchemaToZod({
+      anyOf: [
+        { properties: { name: { type: "string" } }, required: ["name"] },
+        { properties: { count: { type: "integer" } }, required: ["count"] },
+      ],
+      unevaluatedProperties: false,
+    });
+    expect(composedUnion.safeParse({ name: "item", count: 2 }).success).toBe(true);
+    expect(composedUnion.safeParse({ name: "item", extra: true }).success).toBe(false);
+
+    const composedOneOf = openApiSchemaToZod({
+      oneOf: [
+        {
+          properties: { kind: { const: "name" }, name: { type: "string" } },
+          required: ["kind", "name"],
+        },
+        {
+          properties: { kind: { const: "count" }, count: { type: "integer" } },
+          required: ["kind", "count"],
+        },
+      ],
+      unevaluatedProperties: false,
+    });
+    expect(composedOneOf.safeParse({ kind: "name", name: "item" }).success).toBe(true);
+    expect(composedOneOf.safeParse({ kind: "name", name: "item", extra: true }).success).toBe(false);
+
+    const referenced = openApiSchemaToZod({
+      allOf: [{ $ref: "#/components/schemas/Base" }],
+      unevaluatedProperties: false,
+    }, {
+      resolveRef: () => ({
+        properties: { id: { type: "integer" } },
+        required: ["id"],
+      }),
+    });
+    expect(referenced.safeParse({ id: 3 }).success).toBe(true);
+    expect(referenced.safeParse({ id: 3, extra: true }).success).toBe(false);
+
+    const composedArray = openApiSchemaToZod({
+      allOf: [{ prefixItems: [{ type: "string" }] }],
+      unevaluatedItems: false,
+    });
+    expect(composedArray.safeParse(["first"]).success).toBe(true);
+    expect(composedArray.safeParse(["first", "unvalidated tail"]).success).toBe(false);
+  });
+
+  test("applies sibling constraints alongside enum and composition keywords", () => {
+    const allOfWithRequired = openApiSchemaToZod({
+      type: "object",
+      required: ["name"],
+      properties: { name: { type: "string" } },
+      allOf: [{ properties: { active: { type: "boolean" } } }],
+    });
+    expect(allOfWithRequired.safeParse({ active: true }).success).toBe(false);
+    expect(allOfWithRequired.safeParse({ name: "item", active: true }).success).toBe(true);
+
+    const boundedEnum = openApiSchemaToZod({ type: "string", enum: ["abc", "def"], minLength: 3 });
+    expect(boundedEnum.safeParse("a").success).toBe(false);
+    expect(boundedEnum.safeParse("abc").success).toBe(true);
+  });
+
+  test("does not require read-only request or write-only response fields", () => {
+    const request = openApiSchemaToZod({
+      type: "object",
+      required: ["id", "name"],
+      properties: {
+        id: { type: "integer", readOnly: true },
+        name: { type: "string" },
+      },
+    }, { mode: "request" });
+    expect(request.safeParse({ name: "item" }).success).toBe(true);
+    expect(request.safeParse({}).success).toBe(false);
+
+    const response = openApiSchemaToZod({
+      type: "object",
+      required: ["id", "password"],
+      properties: {
+        id: { type: "integer" },
+        password: { type: "string", writeOnly: true },
+      },
+    }, { mode: "response" });
+    expect(response.safeParse({ id: 1 }).success).toBe(true);
+    expect(response.safeParse({}).success).toBe(false);
+  });
+
+  test("coerces numeric and boolean enum values for request parameters", () => {
+    const numericEnum = openApiSchemaToZod({ type: "integer", enum: [1, 2] }, { coerce: true });
+    expect(numericEnum.safeParse("1").success).toBe(true);
+    expect(numericEnum.safeParse("3").success).toBe(false);
+
+    const booleanEnum = openApiSchemaToZod({ type: "boolean", enum: [true, false] }, { coerce: true });
+    expect(booleanEnum.safeParse("true").success).toBe(true);
+    expect(booleanEnum.safeParse("0").success).toBe(true);
+    expect(booleanEnum.safeParse("maybe").success).toBe(false);
+  });
+
+  test("validates common OpenAPI string formats", () => {
+    const accepts = (format: string, value: string) =>
+      openApiSchemaToZod({ type: "string", format }).safeParse(value).success;
+
+    expect(accepts("time", "12:30:00Z")).toBe(true);
+    expect(accepts("time", "12:30:00")).toBe(false);
+    expect(accepts("iso-time", "12:30:00")).toBe(true);
+    expect(accepts("date-time", "2026-10-07T12:30:00+02:00")).toBe(true);
+    expect(accepts("hostname", "api.example.com")).toBe(true);
+    expect(accepts("hostname", "-invalid.example")).toBe(false);
+    expect(accepts("json-pointer", "/pets/0/name")).toBe(true);
+    expect(accepts("json-pointer", "/pets/~2name")).toBe(false);
+    expect(accepts("relative-json-pointer", "2/foo")).toBe(true);
+    expect(accepts("byte", "aGVsbG8=" )).toBe(true);
+    expect(accepts("byte", "not base64!")).toBe(false);
+    expect(accepts("uri-template", "https://example.com/users/{id}")).toBe(true);
+    expect(accepts("uri-template", "https://example.com/users/{id")).toBe(false);
+
+    const int32 = openApiSchemaToZod({ type: "integer", format: "int32" });
+    expect(int32.safeParse(2147483647).success).toBe(true);
+    expect(int32.safeParse(2147483648).success).toBe(false);
+  });
+
+  test("allows per-spec format overrides and disabling built-in checks", () => {
+    const permissiveDate = openApiSchemaToZod(
+      { type: "string", format: "date" },
+      { formatValidators: { date: () => true } },
+    );
+    expect(permissiveDate.safeParse("server-specific-date").success).toBe(true);
+
+    const customFormat = openApiSchemaToZod(
+      { type: "string", format: "vendor-code" },
+      { formatValidators: { "vendor-code": (value) => /^ACME-\d+$/.test(value) } },
+    );
+    expect(customFormat.safeParse("ACME-42").success).toBe(true);
+    expect(customFormat.safeParse("other").success).toBe(false);
+
+    const disabledDate = openApiSchemaToZod(
+      { type: "string", format: "date" },
+      { formatValidators: { date: false } },
+    );
+    expect(disabledDate.safeParse("server-specific-date").success).toBe(true);
+
+    const overriddenDateWithBounds = openApiSchemaToZod(
+      { type: "string", format: "date", formatMinimum: "2025-01-01" },
+      { formatValidators: { date: () => true } },
+    );
+    expect(overriddenDateWithBounds.safeParse("2024-12-31").success).toBe(false);
+    expect(overriddenDateWithBounds.safeParse("not-a-date").success).toBe(true);
+  });
+
+  test("validates URI references and patterned additional properties", () => {
+    const uriReference = openApiSchemaToZod({ type: "string", format: "uri-reference" });
+    expect(uriReference.safeParse("../pets/1").success).toBe(true);
+    expect(uriReference.safeParse("http://example.com/pets/1").success).toBe(true);
+
+    const patterned = openApiSchemaToZod({
+      type: "object",
+      patternProperties: { "^x-": { type: "string" } },
+      additionalProperties: false,
+    });
+    expect(patterned.safeParse({ "x-extra": "ok" }).success).toBe(true);
+    expect(patterned.safeParse({ "x-extra": 1 }).success).toBe(false);
+    expect(patterned.safeParse({ other: "no" }).success).toBe(false);
+  });
+
+  test("applies constraints without an explicit type and rejects unresolved refs", () => {
+    const inferredString = openApiSchemaToZod({ minLength: 3 });
+    expect(inferredString.safeParse("long enough").success).toBe(true);
+    expect(inferredString.safeParse("no").success).toBe(false);
+
+    const unresolved = openApiSchemaToZod(
+      { $ref: "#/components/schemas/Missing" },
+      { resolveRef: () => undefined },
+    );
+    expect(unresolved.safeParse({ anything: true }).success).toBe(false);
+  });
+
+  test("warns about unsupported schema keywords and rejects them in strict mode", () => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const schema = { type: "array", customAssertion: true };
+      expect(openApiSchemaToZod(schema).safeParse(["accepted in lenient mode"]).success).toBe(true);
+      expect(warning).toHaveBeenCalledWith(
+        "[OpenAPI] Runtime validation does not enforce schema keyword(s): customAssertion",
+      );
+      expect(openApiSchemaToZod(schema, { strictSchemas: true }).safeParse(["anything"]).success)
+        .toBe(false);
+
+      const operation: Operation = {
+        operationId: "strict",
+        method: "post",
+        path: "/strict",
+        parameters: [],
+        requestBody: {
+          required: true,
+          content: { "application/json": { schema } },
+        },
+        responses: {},
+      };
+      const strictResult = buildRequestValidators(operation, { strictSchemas: true })?.safeParse({
+        params: {},
+        query: {},
+        headers: {},
+        cookies: {},
+        body: ["allowed by base type"],
+        contentType: "application/json",
+      });
+      expect(strictResult?.success).toBe(false);
+
+      const contentAnnotation = openApiSchemaToZod({
+        type: "string",
+        contentEncoding: "base64",
+        contentMediaType: "application/json",
+        contentSchema: { type: "object", required: ["ok"] },
+      }, { strictSchemas: true });
+      expect(contentAnnotation.safeParse("not base64").success).toBe(true);
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  test("indexes routes without resolving unrelated external references", async () => {
+    const parsed = await parseOpenApiSpec({
+      openapi: "3.1.0",
+      info: { title: "Lazy API", version: "1.0.0" },
+      paths: {
+        "/health": {
+          get: {
+            operationId: "health",
+            responses: {
+              "200": {
+                description: "ok",
+                content: {
+                  "application/json": {
+                    schema: { $ref: "./missing-response-schema.json" },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    } as any);
+
+    expect(parsed.routes.has("get:/health")).toBe(true);
+  });
+
+  test("resolves component references only for the selected route", async () => {
+    const parsed = await parseOpenApiSpec({
+      openapi: "3.1.0",
+      info: { title: "References API", version: "1.0.0" },
+      components: {
+        parameters: {
+          ItemId: {
+            name: "id",
+            in: "path",
+            required: true,
+            schema: { $ref: "#/components/schemas/ItemId" },
+          },
+        },
+        schemas: { ItemId: { type: "integer" } },
+      },
+      paths: {
+        "/items/{id}": {
+          get: {
+            operationId: "getItem",
+            parameters: [{ $ref: "#/components/parameters/ItemId" }],
+            responses: { "200": { description: "ok" } },
+          },
+        },
+      },
+    } as any);
+
+    const operation = parsed.routes.get("get:/items/:id")?.operation;
+    const result = buildRequestValidators(operation as Operation)?.safeParse({
+      params: { id: "42" },
+      query: {},
+      headers: {},
+      cookies: {},
+      body: undefined,
+      contentType: undefined,
+    });
+
+    expect(result?.success).toBe(true);
+    if (result?.success) expect(result.data.params.id).toBe(42);
+  });
+
+  test("routes an OAS 3.1 request through all parsed locations", async () => {
+    const server = createFoundationSimulationServer({
+      port: 0,
+      openapi: [{
+        apiRoot: "/api",
+        document: {
+          openapi: "3.1.0",
+          info: { title: "3.1 API", version: "1.0.0" },
+          paths: {
+            "/items/{id}": {
+              get: {
+                operationId: "getItem",
+                parameters: [
+                  { name: "id", in: "path", required: true, schema: { type: "integer" } },
+                  { name: "active", in: "query", required: true, schema: { type: "boolean" } },
+                  { name: "X-Mode", in: "header", required: true, schema: { type: "string" } },
+                  { name: "session", in: "cookie", required: true, schema: { type: "string" } },
+                ],
+                responses: {
+                  "200": {
+                    description: "ok",
+                    content: {
+                      "application/json": {
+                        schema: {
+                          type: "object",
+                          required: ["id", "active", "mode", "session"],
+                          properties: {
+                            id: { type: "integer" },
+                            active: { type: "boolean" },
+                            mode: { type: "string" },
+                            session: { type: "string" },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        } as any,
+        handlers: () => ({
+          getItem: (parsed) => ({
+            status: 200,
+            json: {
+              id: parsed.params.id,
+              active: parsed.query.active,
+              mode: parsed.headers["x-mode"],
+              session: parsed.cookies.session,
+            },
+          }),
+        }),
+      }],
+    })();
+
+    const listening = await server.listen(0);
+    const response = await fetch(`http://localhost:${listening.port}/api/items/42?active=false`, {
+      headers: { "X-Mode": "simulation", Cookie: "session=abc" },
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      id: 42,
+      active: false,
+      mode: "simulation",
+      session: "abc",
+    });
+
+    const info = await (await fetch(`http://localhost:${listening.port}/simulation/info`)).json() as RouteInventory;
+    const itemRoute = info.routes.find((route) => route.path === "/api/items/:id");
+    if (!itemRoute) throw new Error("Expected the items operation in the route inventory");
+    expect(itemRoute.detailUrl).toBe("/simulation/GET/api/items/%3Aid");
+    const details = await (await fetch(`http://localhost:${listening.port}${itemRoute.detailUrl}`)).json();
+    expect(details).toHaveProperty("contract.source", "openapi");
+    expect(details).toHaveProperty("contract.request.parameters.0.name", "id");
+    await listening.ensureClose();
+  });
+
+  test("gives OpenAPI root routes precedence over the dashboard fallback", async () => {
+    const server = createFoundationSimulationServer({
+      port: 0,
+      openapi: [{
+        document: {
+          openapi: "3.1.0",
+          info: { title: "Root API", version: "1" },
+          paths: {
+            "/": {
+              get: {
+                operationId: "root",
+                responses: { "200": { description: "ok", content: { "application/json": { example: { route: "api" } } } } },
+              },
+            },
+          },
+        } as any,
+        handlers: () => ({ root: () => ({ status: 200, json: { route: "api" } }) }),
+      }],
+    })();
+    const listening = await server.listen(0);
+    try {
+      const response = await fetch(`http://localhost:${listening.port}/`);
+      expect(response.headers.get("content-type")).toContain("application/json");
+      expect(await response.json()).toEqual({ route: "api" });
+    } finally {
+      await listening.ensureClose();
+    }
+  });
+
+  test("uses explicit HEAD and plain OPTIONS operations while preserving CORS preflight", async () => {
+    const server = createFoundationSimulationServer({
+      port: 0,
+      openapi: [{
+        document: {
+          openapi: "3.1.0",
+          info: { title: "Methods API", version: "1" },
+          paths: {
+            "/methods": {
+              get: { operationId: "getMethod", responses: { "200": { description: "ok" } } },
+              head: { operationId: "headMethod", responses: { "202": { description: "head" } } },
+              options: { operationId: "optionsMethod", responses: { "202": { description: "options" } } },
+            },
+          },
+        } as any,
+        handlers: () => ({
+          getMethod: () => ({ status: 200, json: { method: "get" } }),
+          headMethod: () => ({ status: 202, json: { method: "head" } }),
+          optionsMethod: () => ({ status: 202, json: { method: "options" } }),
+        }),
+      }],
+    })();
+    const listening = await server.listen(0);
+    try {
+      const head = await fetch(`http://localhost:${listening.port}/methods`, { method: "HEAD" });
+      expect(head.status).toBe(202);
+
+      const options = await fetch(`http://localhost:${listening.port}/methods`, { method: "OPTIONS" });
+      expect(options.status).toBe(202);
+
+      const preflight = await fetch(`http://localhost:${listening.port}/methods`, {
+        method: "OPTIONS",
+        headers: {
+          Origin: "http://example.test",
+          "Access-Control-Request-Method": "GET",
+        },
+      });
+      expect(preflight.status).toBe(204);
+      expect(preflight.headers.get("access-control-allow-methods")).toContain("GET");
+    } finally {
+      await listening.ensureClose();
+    }
+  });
+
+  test("keeps legacy path matching and mock selection with Zod validation", async () => {
+    const fixture = (example: unknown) => ({
+      description: "example",
+      content: { "application/json": { example } },
+    });
+    const parameter = (name: string) => ({
+      name, in: "path", required: true, schema: { type: "string" },
+    });
+    const server = await createFoundationSimulationServer({
+      openapi: [{
+        document: {
+          openapi: "3.1.0",
+          info: { title: "Compatibility", version: "1" },
+          components: { examples: { named: { value: { referenced: true } } } },
+          paths: {
+            "/teams/{team}/members/{id}": { get: {
+              parameters: [parameter("team"), parameter("id")],
+              responses: { 200: fixture("generic") },
+            } },
+            "/teams/administrators/{kind}/{id}": { get: {
+              parameters: [parameter("kind"), parameter("id")],
+              responses: { 200: fixture("specific") },
+            } },
+            "/files/archive": { get: { responses: { 200: fixture("archive") } } },
+            "/files/{name}": { head: {
+              parameters: [parameter("name")],
+              responses: { 202: fixture("head") },
+            } },
+            "/simulation/info": { get: {
+              responses: {
+                404: fixture("missing"),
+                default: {
+                  description: "example",
+                  content: {
+                    "application/json": { examples: { named: { $ref: "#/components/examples/named" } } },
+                  },
+                },
+              },
+            } },
+          },
+        } as any,
+        handlers: () => ({}),
+      }],
+    })().listen(0);
+    const request = (pathname: string, method = "GET") =>
+      fetch(`http://localhost:${server.port}${pathname}`, { method });
+    try {
+      expect(await (await request("/teams/administrators/members/1///")).json()).toBe("specific");
+      expect((await request("/Files/archive")).status).toBe(404);
+      expect((await request("/files/archive", "HEAD")).status).toBe(202);
+      expect((await request("/teams/sales/members/1", "HEAD")).status).toBe(404);
+      expect((await request("/files/archive", "OPTIONS")).status).toBe(204);
+      const mock = await request("/simulation/info");
+      expect(mock.status).toBe(200);
+      expect(await mock.json()).toEqual({ referenced: true });
+      const invalid = await request("/simulation/info?extra=1");
+      expect(invalid.status).toBe(400);
+      expect(await invalid.json()).toMatchObject({ err: [{ path: ["query", "extra"] }] });
+    } finally {
+      await server.ensureClose();
+    }
+  });
+
+  test("restores response methods on handler fallthrough and rejects malformed JSON", async () => {
+    const operation = (operationId: string, contentType: string, type: string) => ({
+      operationId,
+      responses: { 200: { description: "ok", content: { [contentType]: { schema: { type } } } } },
+    });
+    const document = (paths: Record<string, unknown>) => ({
+      openapi: "3.1.0", info: { title: "Compatibility", version: "1" }, paths,
+    }) as any;
+    const server = await createFoundationSimulationServer({
+      openapi: [{
+        document: document({
+          "/skip": { get: operation("skip", "text/plain", "string") },
+          "/broken": { get: operation("broken", "application/json", "string") },
+        }),
+        handlers: () => ({
+          skip: (_parsed, _req, _res, next) => next(),
+          broken: (_parsed, _req, res) => res.type("json").send("unquoted"),
+        }),
+      }, {
+        document: document({ "/skip": { get: operation("send", "application/json", "object") } }),
+        handlers: () => ({ send: () => ({ status: 200, json: { second: true } }) }),
+      }],
+    })().listen(0);
+    try {
+      const fallback = await fetch(`http://localhost:${server.port}/skip//`);
+      expect(fallback.status).toBe(200);
+      expect(await fallback.json()).toEqual({ second: true });
+      const invalid = await fetch(`http://localhost:${server.port}/broken`);
+      expect(invalid.status).toBe(502);
+      expect(await invalid.json()).toMatchObject({ err: [{ message: "Invalid JSON response body" }] });
+    } finally {
+      await server.ensureClose();
+    }
+  });
+
+  test("maps quoted OpenAPI path parameter names and escapes literal Express syntax", async () => {
+    const server = createFoundationSimulationServer({
+      port: 0,
+      openapi: [{
+        document: {
+          openapi: "3.1.0",
+          info: { title: "Parameter API", version: "1" },
+          paths: {
+            "/ids/{user-id}+active": {
+              get: {
+                operationId: "getUser",
+                parameters: [{ name: "user-id", in: "path", required: true, schema: { type: "string" } }],
+                responses: { "200": { description: "ok" } },
+              },
+            },
+          },
+        } as any,
+        handlers: () => ({ getUser: (parsed) => ({ status: 200, json: { id: parsed.params["user-id"] } }) }),
+      }],
+    })();
+    const listening = await server.listen(0);
+    try {
+      const response = await fetch(`http://localhost:${listening.port}/ids/alice+active`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ id: "alice" });
+    } finally {
+      await listening.ensureClose();
+    }
+  });
+
+  test("advertises machine-readable simulation info from API responses", async () => {
+    const server = createFoundationSimulationServer({
+      port: 0,
+      openapi: [{
+        document: {
+          openapi: "3.1.0",
+          info: { title: "Discovery API", version: "1.0.0" },
+          paths: {
+            "/handled": {
+              get: {
+                operationId: "handled",
+                responses: { "200": { description: "Handled" } },
+              },
+            },
+            "/generated": {
+              get: {
+                operationId: "generated",
+                responses: { "200": { description: "Generated" } },
+              },
+            },
+            "/created": {
+              get: {
+                operationId: "created",
+                responses: {
+                  "201": {
+                    description: "Created",
+                    content: { "application/json": { example: { state: "created" } } },
+                  },
+                  "202": {
+                    description: "Accepted",
+                    content: { "application/json": { example: { state: "queued" } } },
+                  },
+                },
+              },
+            },
+          },
+        } as any,
+        handlers: () => ({
+          handled: () => ({ status: 200, json: { source: "handler" } }),
+        }),
+      }],
+    })();
+
+    const listening = await server.listen(0);
+    const baseUrl = `http://localhost:${listening.port}`;
+    const expectedLink = '</simulation/info>; rel="describedby"; type="application/json"';
+
+    try {
+      const apiResponse = await fetch(`${baseUrl}/handled`, {
+        headers: { Origin: "http://localhost:4000" },
+      });
+      expect(apiResponse.headers.get("link")).toBe(expectedLink);
+      expect(apiResponse.headers.get("access-control-expose-headers")).toContain("Link");
+      expect(await apiResponse.json()).toEqual({ source: "handler" });
+
+      const infoResponse = await fetch(`${baseUrl}/simulation/info`);
+      expect(infoResponse.headers.get("link")).toBe(expectedLink);
+      const info = await infoResponse.json();
+      expect(info).toMatchObject({
+        version: 1,
+        dashboard: "/",
+      routes: expect.arrayContaining([
+          expect.objectContaining({
+            method: "GET",
+            path: "/handled",
+            detailUrl: "/simulation/GET/handled",
+            operationId: "handled",
+            behavior: "handler-backed",
+            validation: true,
+          }),
+          expect.objectContaining({
+            method: "GET",
+            path: "/generated",
+            operationId: "generated",
+            behavior: "oas-generated",
+          }),
+          expect.objectContaining({
+            method: "GET",
+            path: "/created",
+            defaultStatus: 201,
+            responseStatuses: [201, 202],
+          }),
+        ]),
+      });
+
+      const defaultGenerated = await fetch(`${baseUrl}/created`);
+      expect(defaultGenerated.status).toBe(201);
+      expect(await defaultGenerated.json()).toEqual({ state: "created" });
+
+      await fetch(`${baseUrl}/simulation`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ "get:/created": "202" }),
+      });
+      const selectedGenerated = await fetch(`${baseUrl}/created`);
+      expect(selectedGenerated.status).toBe(202);
+      expect(await selectedGenerated.json()).toEqual({ state: "queued" });
+
+      const operationResponse = await fetch(`${baseUrl}/simulation/GET/handled`);
+      const operationDetails = await operationResponse.json() as { contract: { documentUrl: string } };
+      expect(operationDetails).toMatchObject({
+        method: "GET",
+        path: "/handled",
+        contract: {
+          source: "openapi",
+          operationId: "handled",
+          validation: true,
+          request: { parameters: [] },
+          documentUrl: "/simulation/specs/openapi-1",
+        },
+      });
+
+      const specResponse = await fetch(`${baseUrl}${operationDetails.contract.documentUrl}`);
+      expect(await specResponse.json()).toMatchObject({ openapi: "3.1.0" });
+
+      const dashboardResponse = await fetch(baseUrl);
+      expect(await dashboardResponse.text()).toContain("/simulation/info");
+      const simulationDashboardResponse = await fetch(`${baseUrl}/simulation`);
+      expect(simulationDashboardResponse.status).toBe(200);
+      expect(await simulationDashboardResponse.text()).toContain("/simulation/info");
+    } finally {
+      await listening.ensureClose();
+    }
+  });
+
+  test("exposes declared Zod I/O schemas for non-OpenAPI routes", async () => {
+    const server = createFoundationSimulationServer({
+      port: 0,
+      extendRouter(router) {
+        router.get("/plain", (_req, res) => res.json({ message: "hello" }));
+      },
+      routeContracts: {
+        "GET:/plain": {
+          request: { query: z.object({ search: z.string().optional() }) },
+          responses: {
+            "200": {
+              description: "A greeting",
+              schema: z.object({ message: z.string() }),
+              example: { message: "hello" },
+            },
+          },
+        },
+      },
+    })();
+
+    const listening = await server.listen(0);
+    const baseUrl = `http://localhost:${listening.port}`;
+    try {
+      const info = await (await fetch(`${baseUrl}/simulation/info`)).json() as RouteInventory;
+      const route = info.routes.find((entry) => entry.path === "/plain");
+      if (!route) throw new Error("Expected the plain route in the route inventory");
+      expect(route).toMatchObject({
+        method: "GET",
+        detailUrl: "/simulation/GET/plain",
+        behavior: "handler-backed",
+      });
+
+      const detail = await (await fetch(`${baseUrl}${route.detailUrl}`)).json() as { contract: unknown };
+      expect(detail.contract).toMatchObject({
+        source: "zod",
+        request: {
+          query: {
+            type: "object",
+            properties: { search: { type: "string" } },
+          },
+        },
+        responses: {
+          "200": {
+            description: "A greeting",
+            contentType: "application/json",
+            schema: {
+              type: "object",
+              properties: { message: { type: "string" } },
+            },
+            example: { message: "hello" },
+          },
+        },
+      });
+    } finally {
+      await listening.ensureClose();
+    }
+  });
+
+  test("accepts scalar JSON request bodies", async () => {
+    const server = createFoundationSimulationServer({
+      port: 0,
+      openapi: [{
+        document: {
+          openapi: "3.1.0",
+          info: { title: "Scalar API", version: "1.0.0" },
+          paths: {
+            "/echo": {
+              post: {
+                operationId: "echo",
+                requestBody: {
+                  required: true,
+                  content: { "application/json": { schema: { type: "string" } } },
+                },
+                responses: {
+                  "200": {
+                    description: "ok",
+                    content: { "application/json": { schema: { type: "string" } } },
+                  },
+                },
+              },
+            },
+          },
+        } as any,
+        handlers: () => ({
+          echo: (parsed) => ({ status: 200, json: parsed.body }),
+        }),
+      }],
+    })();
+
+    const listening = await server.listen(0);
+    try {
+      const response = await fetch(`http://localhost:${listening.port}/echo`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify("scalar"),
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toBe("scalar");
+    } finally {
+      await listening.ensureClose();
+    }
+  });
+
+  test("preserves JSON string request bodies without parsing them twice", async () => {
+    const server = createFoundationSimulationServer({
+      port: 0,
+      openapi: [{
+        document: {
+          openapi: "3.1.0",
+          info: { title: "String API", version: "1.0.0" },
+          paths: {
+            "/echo": {
+              post: {
+                operationId: "echoString",
+                requestBody: {
+                  required: true,
+                  content: { "application/json": { schema: { type: "string" } } },
+                },
+                responses: { "200": { description: "ok" } },
+              },
+            },
+          },
+        } as any,
+        handlers: () => ({ echoString: (parsed) => ({ status: 200, json: parsed.body }) }),
+      }],
+    })();
+    const listening = await server.listen(0);
+    try {
+      for (const value of ["42", "true", "null"]) {
+        const response = await fetch(`http://localhost:${listening.port}/echo`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(value),
+        });
+        expect(response.status).toBe(200);
+        expect(await response.json()).toBe(value);
+      }
+    } finally {
+      await listening.ensureClose();
+    }
+  });
+
+  test("registers static routes before parameter routes and tolerates malformed cookies", async () => {
+    const server = createFoundationSimulationServer({
+      port: 0,
+      openapi: [{
+        document: {
+          openapi: "3.1.0",
+          info: { title: "Routing API", version: "1.0.0" },
+          paths: {
+            "/items/{id}": {
+              get: { operationId: "getItem", responses: { "200": { description: "ok" } } },
+            },
+            "/items/search": {
+              get: { operationId: "searchItems", responses: { "200": { description: "ok" } } },
+            },
+          },
+        } as any,
+        handlers: () => ({
+          getItem: () => ({ status: 200, json: { route: "parameter" } }),
+          searchItems: () => ({ status: 200, json: { route: "static" } }),
+        }),
+      }],
+    })();
+    const listening = await server.listen(0);
+    try {
+      const response = await fetch(`http://localhost:${listening.port}/items/search`, {
+        headers: { Cookie: "unrelated=%ZZ" },
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ route: "static" });
+    } finally {
+      await listening.ensureClose();
+    }
+  });
+
+  test("validates direct end and plain-text send responses", async () => {
+    const server = createFoundationSimulationServer({
+      port: 0,
+      openapi: [{
+        document: {
+          openapi: "3.1.0",
+          info: { title: "Response API", version: "1.0.0" },
+          paths: {
+            "/end": {
+              get: {
+                operationId: "endResponse",
+                responses: {
+                  "200": {
+                    description: "ok",
+                    content: {
+                      "application/json": {
+                        schema: {
+                          type: "object",
+                          required: ["ok"],
+                          properties: { ok: { type: "boolean" } },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            "/text": {
+              get: {
+                operationId: "textResponse",
+                responses: {
+                  "200": {
+                    description: "ok",
+                    content: { "text/plain": { schema: { type: "string" } } },
+                  },
+                },
+              },
+            },
+            "/text-mock": {
+              get: {
+                responses: {
+                  "200": {
+                    description: "text mock",
+                    content: { "text/plain": { schema: { type: "string" }, example: "plain mock" } },
+                  },
+                },
+              },
+            },
+            "/json-send": {
+              get: {
+                operationId: "jsonSend",
+                responses: {
+                  "200": {
+                    description: "json send",
+                    content: {
+                      "application/json": {
+                        schema: { type: "object", required: ["ok"], properties: { ok: { type: "boolean" } } },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        } as any,
+        handlers: () => ({
+          endResponse: (_parsed, _request, response) => {
+            response.type("application/json").end(JSON.stringify({ ok: true }));
+          },
+          textResponse: (_parsed, _request, response) => {
+            response.send("plain text");
+          },
+          jsonSend: (_parsed, _request, response) => {
+            response.type("json").send(JSON.stringify({ ok: true }));
+          },
+        }),
+      }],
+    })();
+
+    const listening = await server.listen(0);
+    try {
+      const jsonResponse = await fetch(`http://localhost:${listening.port}/end`);
+      expect(jsonResponse.status).toBe(200);
+      expect(await jsonResponse.json()).toEqual({ ok: true });
+
+      const textResponse = await fetch(`http://localhost:${listening.port}/text`);
+      expect(textResponse.status, await textResponse.clone().text()).toBe(200);
+      expect(textResponse.headers.get("content-type")).toContain("text/plain");
+      expect(await textResponse.text()).toBe("plain text");
+
+      const textMock = await fetch(`http://localhost:${listening.port}/text-mock`);
+      expect(textMock.status).toBe(200);
+      expect(textMock.headers.get("content-type")).toContain("text/plain");
+      expect(await textMock.text()).toBe("plain mock");
+
+      const jsonSend = await fetch(`http://localhost:${listening.port}/json-send`);
+      expect(jsonSend.status).toBe(200);
+      expect(await jsonSend.json()).toEqual({ ok: true });
+    } finally {
+      await listening.ensureClose();
+    }
+  });
+
+  test("validates false schemas and does not apply response defaults", async () => {
+    const server = createFoundationSimulationServer({
+      port: 0,
+      openapi: [{
+        document: {
+          openapi: "3.1.0",
+          info: { title: "Invalid Response API", version: "1.0.0" },
+          paths: {
+            "/false": {
+              get: {
+                operationId: "falseSchema",
+                responses: { "200": { description: "never", content: { "application/json": { schema: false } } } },
+              },
+            },
+            "/default": {
+              get: {
+                operationId: "missingCount",
+                responses: {
+                  "200": {
+                    description: "count required",
+                    content: {
+                      "application/json": {
+                        schema: {
+                          type: "object",
+                          required: ["count"],
+                          properties: { count: { type: "integer", default: 1 } },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        } as any,
+        handlers: () => ({
+          falseSchema: () => ({ status: 200, json: { value: true } }),
+          missingCount: () => ({ status: 200, json: {} }),
+        }),
+      }],
+    })();
+    const listening = await server.listen(0);
+    try {
+      const falseResponse = await fetch(`http://localhost:${listening.port}/false`);
+      expect(falseResponse.status).toBe(502);
+
+      const defaultResponse = await fetch(`http://localhost:${listening.port}/default`);
+      expect(defaultResponse.status).toBe(502);
+    } finally {
+      await listening.ensureClose();
+    }
+  });
+
+  test("generates literal TypeScript from the configured runtime document", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "simulacrum-openapi-"));
+    const outputPath = path.join(directory, "generated.ts");
+    const server = createFoundationSimulationServer({
+      openapi: [{ document: typedOpenApiDocument as any, handlers: () => ({}) }],
+    })();
+
+    try {
+      await server.generateTypes({ outputPath });
+      const generated = await readFile(outputPath, "utf8");
+      expect(generated).toContain("export const openapiDocument = {");
+      expect(generated).toContain("as const;");
+      expect(generated).toContain("#/components/schemas/Pet");
+
+      await appendFile(outputPath, "\n// preserve this marker when the document is unchanged\n");
+      await generateOpenApiTypes(typedOpenApiDocument, {
+        outputPath,
+        skipIfUnchanged: true,
+      });
+      expect(await readFile(outputPath, "utf8")).toContain("preserve this marker");
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("generates configured types before listen", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "simulacrum-openapi-startup-"));
+    const outputPath = path.join(directory, "generated.ts");
+    const simulator = createFoundationSimulationServer({
+      openapi: [{
+        document: typedOpenApiDocument as any,
+        handlers: () => ({}),
+        additionalOptions: { generateTypes: { outputPath } },
+      }],
+    })();
+
+    try {
+      const listening = await simulator.listen(0);
+      expect(await readFile(outputPath, "utf8")).toContain("as const;");
+      await listening.ensureClose();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});

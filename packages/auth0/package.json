@@ -61,18 +61,18 @@
     "tsc": "tsc --noEmit"
   },
   "dependencies": {
-    "@faker-js/faker": "^9.3.0",
+    "@faker-js/faker": "^10.6.0",
     "@simulacrum/foundation-simulator": "^0.8.0",
     "assert-ts": "^0.3.4",
     "base64-url": "^2.3.3",
     "cookie-session": "^2.1.0",
     "cors": "^2.8.6",
     "cosmiconfig": "^9.0.0",
-    "express": "^5.2.1",
+    "express": "^5.3.0",
     "html-entities": "^2.5.2",
     "jose": "^5.9.6",
     "jsesc": "^3.1.0",
-    "zod": "^3.24.1"
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@simulacrum/server": "workspace:^",
