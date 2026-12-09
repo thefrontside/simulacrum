@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { assert } from "assert-ts";
 import { decode } from "base64-url";
 import { epochTime, expiresAt } from "../auth/date.ts";
@@ -5,7 +6,7 @@ import { signingKey, JWKS } from "../auth/constants.ts";
 import { SignJWT } from "jose";
 import { createRulesRunner } from "../rules/rules-runner.ts";
 import type { ActionsRunner, PostLoginEvent } from "../actions/actions-runner.ts";
-import { deriveScope, createPersonQuery } from "./utils.ts";
+import { deriveScope, createPersonQuery, firstString } from "./utils.ts";
 import { redeemCode } from "../auth/login-transactions.ts";
 
 import type { Request } from "express";
@@ -25,7 +26,7 @@ export const createTokens = async ({
   body,
   iss,
   clientID,
-  audience,
+  defaultAudience,
   rulesDirectory,
   actionsRunner,
   request,
@@ -35,7 +36,7 @@ export const createTokens = async ({
   body: Request["body"];
   iss: string;
   clientID: string;
-  audience: string;
+  defaultAudience: string;
   rulesDirectory: string | undefined;
   actionsRunner: ActionsRunner;
   request: PostLoginEvent["request"];
@@ -43,14 +44,21 @@ export const createTokens = async ({
   simulationStore: ExtendedSimulationStore;
 }) => {
   let { grant_type }: { grant_type: GrantType } = body;
-  let scope = deriveScope({ scopeConfig, clientID, audience });
+  // Auth0's `audience`, or an RFC 8707 resource indicator as OAuth clients such as MCP's send
+  let requestedAudience = firstString(body.audience) ?? firstString(body.resource);
   const expiresInHours = 24;
 
-  let accessToken = getBaseAccessToken({ iss, grant_type, scope, audience, expiresInHours });
-  let user: Auth0User | undefined;
-  let nonce: string | undefined;
-
   if (grant_type === "client_credentials") {
+    let audience = requestedAudience ?? defaultAudience;
+    let scope = deriveScope({ scopeConfig, clientID, audience });
+    let accessToken = getBaseAccessToken({
+      iss,
+      grant_type,
+      scope,
+      audience,
+      clientID,
+      expiresInHours,
+    });
     return {
       access_token: await new SignJWT({
         ...accessToken,
@@ -68,8 +76,14 @@ export const createTokens = async ({
       expires_in: expiresAt(expiresInHours),
     };
   }
+
+  let user: Auth0User | undefined;
+  let nonce: string | undefined;
+  // the audience the login was for, which a code or refresh token exchange keeps
+  let grantedAudience: string | undefined;
+
   // TODO: check refresh_token expiry date
-  else if (grant_type === "refresh_token") {
+  if (grant_type === "refresh_token") {
     let { refresh_token: refreshTokenValue } = body;
     let refreshToken: RefreshToken = JSON.parse(decode(refreshTokenValue));
 
@@ -78,6 +92,7 @@ export const createTokens = async ({
     user = findUser((person) => person.id === refreshToken.user.id);
 
     nonce = refreshToken.nonce;
+    grantedAudience = refreshToken.aud;
   } else {
     let result = verifyUserExistsInStore({
       simulationStore,
@@ -88,11 +103,28 @@ export const createTokens = async ({
     user = result.user;
     nonce = result.nonce;
 
-    // Auth0 shows an authorization code login's Actions the /authorize query, not /oauth/token's
-    if (result.authorizeQuery) request = { ...request, query: result.authorizeQuery };
+    let { authorizeQuery } = result;
+    if (authorizeQuery) {
+      // Auth0 shows an authorization code login's Actions the /authorize query, not /oauth/token's
+      request = { ...request, query: authorizeQuery };
+      verifyCodeChallenge(authorizeQuery, body.code_verifier);
+      grantedAudience =
+        firstString(authorizeQuery.audience) ?? firstString(authorizeQuery.resource);
+    }
   }
 
   assert(!!user, "500::No user found");
+
+  let audience = requestedAudience ?? grantedAudience ?? defaultAudience;
+  let scope = deriveScope({ scopeConfig, clientID, audience });
+  let accessToken = getBaseAccessToken({
+    iss,
+    grant_type,
+    scope,
+    audience,
+    clientID,
+    expiresInHours,
+  });
 
   let { idTokenData, userData } = getIdToken({
     body,
@@ -149,6 +181,7 @@ export const createTokens = async ({
           scope,
           user,
           nonce,
+          aud: audience,
         })
       : undefined,
     expires_in: expiresAt(expiresInHours),
@@ -158,6 +191,22 @@ export const createTokens = async ({
 export class AccessDeniedError extends Error {}
 
 export class InvalidGrantError extends Error {}
+
+// PKCE (RFC 7636), when the authorization request carried a challenge
+const verifyCodeChallenge = (authorizeQuery: Record<string, unknown>, codeVerifier: unknown) => {
+  let challenge = firstString(authorizeQuery.code_challenge);
+  if (!challenge) return;
+  let method = firstString(authorizeQuery.code_challenge_method) ?? "plain";
+  let verifier = firstString(codeVerifier);
+  let computed =
+    verifier && method === "S256"
+      ? createHash("sha256").update(verifier).digest("base64url")
+      : verifier;
+  if (computed !== challenge) {
+    // Auth0's wording: https://community.auth0.com/t/need-help-with-failed-to-verify-code-verifier/73369
+    throw new InvalidGrantError("Failed to verify code verifier");
+  }
+};
 
 // event.transaction.protocol as Auth0 reports it for each grant
 const protocolOf = (grant_type: GrantType) =>
@@ -314,18 +363,21 @@ export const getBaseAccessToken = ({
   grant_type,
   scope,
   audience,
+  clientID,
   expiresInHours,
 }: {
   iss: string;
   grant_type: string;
   scope: string;
   audience: string;
+  clientID: string;
   expiresInHours: number;
 }): Partial<AccessTokenPayload> => ({
   iss,
   exp: expiresAt(expiresInHours ?? 24),
   iat: epochTime(),
   aud: audience,
+  azp: clientID,
   gty: grant_type,
   scope,
 });

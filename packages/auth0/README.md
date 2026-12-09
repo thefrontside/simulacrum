@@ -294,6 +294,8 @@ The following endpoints have been assigned handlers:
 - `/v2/logout`
 - `/.well-known/jwks.json`
 - `/.well-known/openid-configuration`
+- `/.well-known/oauth-authorization-server`
+- `/oidc/register`
 - `/lo/reset` (password-change ticket page)
 
 ### Login flow
@@ -303,6 +305,10 @@ As on Auth0's own login page, `/authorize` opens a login transaction and sends t
 ### Signup
 
 `/authorize` passes `screen_hint` and `login_hint` on to `/login`, as Universal Login does. With `screen_hint=signup` the page is a signup form, and `login_hint` prefills the email on either form. The signup form posts to `/dbconnections/signup` (what auth0.js `signup()` calls), which adds an unverified `auth0|<id>` user to the store and then logs them in, so the [actions](#actions) see the new user on their first login. An email that is already taken gets Auth0's `400` `invalid_signup`, with a description that says why (Auth0's own is just "Invalid sign up"). Pre-user-registration actions are not run. With the `disableSignup` [option](#options), `/login` always renders the login form and `/dbconnections/signup` answers `400` `operation_not_allowed`.
+
+### OAuth clients (MCP)
+
+OAuth clients that don't use OIDC can sign in too, such as an [MCP](https://modelcontextprotocol.io/specification/draft/basic/authorization) client signing into an MCP server that trusts the simulator. They discover it through `/.well-known/oauth-authorization-server` (RFC 8414), whose metadata advertises PKCE (`S256` and `plain`), client ID metadata documents and dynamic client registration at `/oidc/register` (RFC 7591), as Auth0 does. Any client ID is accepted, a metadata document URL included, so the document isn't fetched and registered clients aren't stored. A `resource` (RFC 8707) sets the access token's `aud`, as `audience` does; the code exchange and refreshes keep the audience of the authorization request, and the token request can name another. When the authorization request carried a `code_challenge`, `/oauth/token` checks the `code_verifier`. A mismatch gets `invalid_grant` with Auth0's [`Failed to verify code verifier`](https://community.auth0.com/t/need-help-with-failed-to-verify-code-verifier/73369), and the code can't be tried again. Auth0 doesn't document the status for this, so it's `403`, as for an invalid code. The callback carries `iss` (RFC 9207), and access tokens carry `azp`. Redirect URIs and scopes are not checked.
 
 ### Management API
 

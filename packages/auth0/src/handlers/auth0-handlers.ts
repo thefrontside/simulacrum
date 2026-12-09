@@ -12,6 +12,7 @@ import { userNamePasswordForm } from "../views/username-password.ts";
 import { decodeJwt as decodeToken } from "jose";
 import { createPersonQuery, firstString } from "./utils.ts";
 import { findTransaction, issueCode, recordLogin } from "../auth/login-transactions.ts";
+import { epochTime } from "../auth/date.ts";
 import { faker } from "@faker-js/faker";
 import { auth0UserSchema } from "../store/entities.ts";
 
@@ -23,6 +24,7 @@ export type Routes =
   | "/dbconnections/signup"
   | "/login/callback"
   | "/oauth/token"
+  | "/oidc/register"
   | "/v2/logout"
   | "/userinfo"
   | "/passwordless/start";
@@ -38,6 +40,14 @@ const createLogger = (debug: boolean) => ({
     console.dir(...args);
   },
 });
+
+// a client authenticating with client_secret_basic names itself in the Authorization header
+const basicAuthClientID = (req: Request): string | undefined => {
+  let credentials = /^basic (\S+)$/i.exec(req.get("authorization") ?? "")?.[1];
+  if (!credentials) return undefined;
+  let [id] = Buffer.from(credentials, "base64").toString().split(":");
+  return id ? decodeURIComponent(id) : undefined;
+};
 
 export const createAuth0Handlers = (
   simulationStore: ExtendedSimulationStore,
@@ -253,7 +263,14 @@ export const createAuth0Handlers = (
       let code = issueCode(simulationStore, { username, nonce, authorizeQuery });
 
       let { state: _, nonce: __, ...rest } = wctx;
-      let qs = stringify({ ...rest, code, ...(state && { state }), ...(nonce && { nonce }) });
+      let qs = stringify({
+        ...rest,
+        code,
+        ...(state && { state }),
+        ...(nonce && { nonce }),
+        // RFC 9207: the issuer, so that a client can tell which server answered
+        iss: serviceURL(req),
+      });
 
       let routerUrl = `${redirect_uri}?${qs}`;
 
@@ -265,8 +282,8 @@ export const createAuth0Handlers = (
       try {
         let iss = serviceURL(req);
 
-        let responseClientID: string = (req?.body?.client_id as string) ?? clientID;
-        let responseAudience: string = (req?.body?.audience as string) ?? audience;
+        let responseClientID: string =
+          firstString(req?.body?.client_id) ?? basicAuthClientID(req) ?? clientID;
 
         assert(!!responseClientID, "500::no clientID in options or request body");
 
@@ -275,7 +292,7 @@ export const createAuth0Handlers = (
           body: req.body,
           iss,
           clientID: responseClientID,
-          audience: responseAudience,
+          defaultAudience: audience,
           rulesDirectory,
           actionsRunner,
           request: {
@@ -304,6 +321,35 @@ export const createAuth0Handlers = (
           next(error);
         }
       }
+    },
+
+    // RFC 7591 dynamic client registration, which Auth0 serves here. Every client ID is accepted
+    // at /authorize and /oauth/token, so the client isn't stored
+    ["/oidc/register"]: function (req, res) {
+      let metadata: Record<string, unknown> = req.body ?? {};
+      let redirectUris = metadata.redirect_uris;
+      if (
+        !Array.isArray(redirectUris) ||
+        redirectUris.length === 0 ||
+        !redirectUris.every((uri) => typeof uri === "string")
+      ) {
+        res.status(400).json({
+          error: "invalid_redirect_uri",
+          error_description: "redirect_uris must list at least one URI",
+        });
+        return;
+      }
+      let authMethod = firstString(metadata.token_endpoint_auth_method) ?? "client_secret_basic";
+      res.status(201).json({
+        ...metadata,
+        client_id: faker.string.alphanumeric(32),
+        client_id_issued_at: epochTime(),
+        token_endpoint_auth_method: authMethod,
+        ...(authMethod !== "none" && {
+          client_secret: faker.string.alphanumeric(64),
+          client_secret_expires_at: 0,
+        }),
+      });
     },
 
     ["/v2/logout"]: function (req, res) {

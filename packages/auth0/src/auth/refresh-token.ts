@@ -13,6 +13,7 @@ export function createRefreshToken({
   scope,
   user,
   nonce,
+  aud,
 }: Omit<RefreshToken, "iat">): string {
   assert(!!user.id, `no identifier for user`);
 
@@ -24,6 +25,7 @@ export function createRefreshToken({
       scope,
       user: { id: user.id },
       nonce,
+      aud,
     }),
   );
 }

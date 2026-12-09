@@ -105,4 +105,6 @@ export interface RefreshToken {
   sessionUid?: string;
   user: { id: string };
   nonce?: string | undefined;
+  // the access token's audience, kept across refreshes
+  aud?: string | undefined;
 }
