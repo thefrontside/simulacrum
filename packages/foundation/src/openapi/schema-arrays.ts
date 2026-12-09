@@ -39,6 +39,7 @@ export function convertArraySchema(
       if (schema.minItems !== undefined && values.length < schema.minItems) {
         ctx.addIssue({
           code: "too_small",
+          input: values,
           minimum: schema.minItems,
           inclusive: true,
           origin: "array",
@@ -48,6 +49,7 @@ export function convertArraySchema(
       if (schema.maxItems !== undefined && values.length > schema.maxItems) {
         ctx.addIssue({
           code: "too_big",
+          input: values,
           maximum: schema.maxItems,
           inclusive: true,
           origin: "array",

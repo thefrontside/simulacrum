@@ -426,7 +426,7 @@ class SchemaConverter {
 
           if (matchingPatterns.length > 0) continue;
           if (additionalProperties === false) {
-            ctx.addIssue({ code: "unrecognized_keys", keys: [key], path: [key], message: `Unrecognized key: ${key}` });
+            ctx.addIssue({ code: "unrecognized_keys", input: value, keys: [key], path: [key], message: `Unrecognized key: ${key}` });
           } else if (additionalProperties && typeof additionalProperties === "object") {
             const result = this.convert(additionalProperties).safeParse(item);
             if (!result.success) {
@@ -442,7 +442,8 @@ class SchemaConverter {
     if (required.size > 0) {
       objectSchema = objectSchema.superRefine((value: Record<string, unknown>, ctx: z.RefinementCtx) => {
         for (const name of required) {
-          if (name in value) continue;
+          // Some Zod 4 versions materialize missing object fields as undefined.
+          if (Object.hasOwn(value, name) && value[name] !== undefined) continue;
           ctx.addIssue({
             code: "custom",
             path: [name],
@@ -456,10 +457,10 @@ class SchemaConverter {
       objectSchema = objectSchema.superRefine((value: Record<string, unknown>, ctx: z.RefinementCtx) => {
         const count = Object.keys(value).length;
         if (schema.minProperties !== undefined && count < schema.minProperties) {
-          ctx.addIssue({ code: "too_small", minimum: schema.minProperties, inclusive: true, origin: "object", message: "Too few properties" });
+          ctx.addIssue({ code: "too_small", input: value, minimum: schema.minProperties, inclusive: true, origin: "object", message: "Too few properties" });
         }
         if (schema.maxProperties !== undefined && count > schema.maxProperties) {
-          ctx.addIssue({ code: "too_big", maximum: schema.maxProperties, inclusive: true, origin: "object", message: "Too many properties" });
+          ctx.addIssue({ code: "too_big", input: value, maximum: schema.maxProperties, inclusive: true, origin: "object", message: "Too many properties" });
         }
       });
     }

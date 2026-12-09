@@ -225,6 +225,7 @@ function parseRequestBody(
       success: false,
       error: new z.ZodError([{
         code: "custom",
+        input: undefined,
         path: [],
         message: `Unsupported request content type: ${contentType ?? "missing"}`,
       }]),
@@ -237,6 +238,7 @@ function parseRequestBody(
       success: false,
       error: new z.ZodError([{
         code: "custom",
+        input: undefined,
         path: [],
         message: "Request body is required",
       }]),
