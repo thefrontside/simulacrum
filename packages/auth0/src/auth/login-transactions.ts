@@ -45,7 +45,8 @@ export const issueCode = (
   return code;
 };
 
-// a code can be exchanged once, as in Auth0
+// a code can be exchanged once, as in Auth0:
+// https://support.auth0.com/center/s/article/auth0-oauth-2-0-authorization-code-expiry-time-and-one-time-use-controls
 export const redeemCode = (
   store: ExtendedSimulationStore,
   code: string,

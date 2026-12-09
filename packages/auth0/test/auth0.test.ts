@@ -296,8 +296,11 @@ describe("Auth0 simulator", () => {
         }),
       });
 
-      expect(res.status).toBe(400);
-      expect(await res.json()).toMatchObject({ error: "invalid_grant" });
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({
+        error: "invalid_grant",
+        error_description: "Invalid authorization code",
+      });
     });
 
     describe("grant_type=password", () => {

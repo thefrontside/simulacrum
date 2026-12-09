@@ -133,7 +133,17 @@ export const createAuth0Handlers = (
       let { username, state, password } = req.body;
 
       assert(!!username, "no username in /usernamepassword/login");
-      assert(!!state, "no state in /usernamepassword/login");
+      if (!state) {
+        // as Auth0 answers a login without a valid state:
+        // https://github.com/auth0/auth0-spa-js/issues/350
+        res.status(403).json({
+          statusCode: 403,
+          description: "Invalid state",
+          name: "AnomalyDetected",
+          code: "access_denied",
+        });
+        return;
+      }
       assert(!!req.session, "no session");
 
       let user = personQuery(
@@ -287,7 +297,9 @@ export const createAuth0Handlers = (
         if (error instanceof AccessDeniedError) {
           res.status(403).json({ error: "access_denied", error_description: error.message });
         } else if (error instanceof InvalidGrantError) {
-          res.status(400).json({ error: "invalid_grant", error_description: error.message });
+          // Auth0 answers 403 here, not RFC 6749's 400:
+          // https://community.auth0.com/t/authorisation-code-flow-error-403/73029
+          res.status(403).json({ error: "invalid_grant", error_description: error.message });
         } else {
           next(error);
         }

@@ -87,8 +87,27 @@ describe("login transactions", () => {
     let second = await token({ grant_type: "authorization_code", code });
 
     expect(first.status).toBe(200);
-    expect(second.status).toBe(400);
-    expect(await second.json()).toMatchObject({ error: "invalid_grant" });
+    expect(second.status).toBe(403);
+    expect(await second.json()).toEqual({
+      error: "invalid_grant",
+      error_description: "Invalid authorization code",
+    });
+  });
+
+  it("refuses a login without a state", async () => {
+    let res = await fetch(`${auth0Url}/usernamepassword/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: person.email, password: person.password }),
+    });
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({
+      statusCode: 403,
+      description: "Invalid state",
+      name: "AnomalyDetected",
+      code: "access_denied",
+    });
   });
 
   it("logs in without a nonce", async () => {

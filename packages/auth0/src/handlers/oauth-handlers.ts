@@ -356,7 +356,7 @@ const verifyUserExistsInStore = ({
     // but naively using it to handle other cases at the moment
     assert(typeof code !== "undefined", "400::no code in /oauth/token");
     let grant = typeof code === "string" ? redeemCode(simulationStore, code) : undefined;
-    if (!grant) throw new InvalidGrantError("unknown authorization code");
+    if (!grant) throw new InvalidGrantError("Invalid authorization code");
     ({ nonce, username, authorizeQuery } = grant);
   }
 
