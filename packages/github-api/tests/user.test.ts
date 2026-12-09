@@ -28,8 +28,8 @@ describe.sequential("GET user endpoints", () => {
   describe("/user/memberships/orgs", () => {
     it("validates with 200 response", async () => {
       let request = await fetch(`${url}/user/memberships/orgs`);
-      let response = await request.json();
-      expect(response.err).toBe(undefined);
+      const response: unknown = await request.json();
+      expect(response).not.toHaveProperty("err");
       expect(request.status).toEqual(200);
       expect(response).toEqual([
         expect.objectContaining({

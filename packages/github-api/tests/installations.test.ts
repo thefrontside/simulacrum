@@ -28,18 +28,20 @@ describe.sequential("GET repo endpoints", () => {
   describe("/installation/repositories", () => {
     it("validates with 200 response", async () => {
       let request = await fetch(`${url}/installation/repositories`);
-      let response = await request.json();
-      expect(response.err).toBe(undefined);
+      const response: unknown = await request.json();
+      expect(response).not.toHaveProperty("err");
       expect(request.status).toEqual(200);
-      expect(response.repositories).toEqual([expect.objectContaining({ name: "awesome-repo" })]);
+      expect(response).toHaveProperty("repositories", [
+        expect.objectContaining({ name: "awesome-repo" }),
+      ]);
     });
   });
 
   describe("/orgs/{org}/installation", () => {
     it("validates with 200 response", async () => {
       let request = await fetch(`${url}/orgs/lovely-org/installation`);
-      let response = await request.json();
-      expect(response.err).toBe(undefined);
+      const response: unknown = await request.json();
+      expect(response).not.toHaveProperty("err");
       expect(request.status).toEqual(200);
       expect(response).toEqual(
         expect.objectContaining({
@@ -57,8 +59,8 @@ describe.sequential("GET repo endpoints", () => {
   describe("/repos/{owner}/{repo}/installation", () => {
     it("validates with 200 response", async () => {
       let request = await fetch(`${url}/repos/lovely-org/awesome-repo/installation`);
-      let response = await request.json();
-      expect(response.err).toBe(undefined);
+      const response: unknown = await request.json();
+      expect(response).not.toHaveProperty("err");
       expect(request.status).toEqual(200);
       expect(response).toEqual(
         expect.objectContaining({

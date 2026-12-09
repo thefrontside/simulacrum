@@ -58,9 +58,9 @@ describe.sequential("graphql queries", () => {
         variables: { org: "lovely-org" },
       }),
     });
-    let response = await request.json();
+    const response: unknown = await request.json();
     expect(request.status).toEqual(200);
-    expect(response.errors).toBe(undefined);
+    expect(response).not.toHaveProperty("errors");
   });
 
   describe("getOrganizationUsers", () => {
@@ -94,9 +94,9 @@ describe.sequential("graphql queries", () => {
           variables,
         }),
       });
-      let response = await request.json();
+      const response: unknown = await request.json();
       expect(request.status).toEqual(200);
-      expect(response.errors).toBe(undefined);
+      expect(response).not.toHaveProperty("errors");
     });
     it("responds successfully to graphql client", async () => {
       let request = await client(query, variables);
@@ -151,9 +151,9 @@ describe.sequential("graphql queries", () => {
           variables,
         }),
       });
-      let response = await request.json();
+      const response: unknown = await request.json();
       expect(request.status).toEqual(200);
-      expect(response.errors).toBe(undefined);
+      expect(response).not.toHaveProperty("errors");
     });
     it("responds successfully to graphql client", async () => {
       let request = await client(query, variables);
@@ -208,9 +208,9 @@ describe.sequential("graphql queries", () => {
           variables,
         }),
       });
-      let response = await request.json();
+      const response: unknown = await request.json();
       expect(request.status).toEqual(200);
-      expect(response.errors).toBe(undefined);
+      expect(response).not.toHaveProperty("errors");
     });
     it("responds successfully to graphql client", async () => {
       let request = await client(query, variables);
@@ -244,9 +244,9 @@ describe.sequential("graphql queries", () => {
           variables,
         }),
       });
-      let response = await request.json();
+      const response: unknown = await request.json();
       expect(request.status).toEqual(200);
-      expect(response.errors).toBe(undefined);
+      expect(response).not.toHaveProperty("errors");
     });
     it("responds successfully to graphql client", async () => {
       let request = await client(query, variables);
@@ -290,9 +290,9 @@ describe.sequential("graphql queries", () => {
           variables,
         }),
       });
-      let response = await request.json();
+      const response: unknown = await request.json();
       expect(request.status).toEqual(200);
-      expect(response.errors).toBe(undefined);
+      expect(response).not.toHaveProperty("errors");
     });
     it("responds successfully to graphql client", async () => {
       let request = await client(query, variables);
@@ -354,13 +354,15 @@ describe.sequential("graphql queries", () => {
           variables,
         }),
       });
-      let response = await request.json();
+      const response: unknown = await request.json();
       expect(request.status).toEqual(200);
-      expect(response.errors).toBe(undefined);
-      expect(response.data.repositoryOwner.login).toBe("lovely-org");
-      expect(response.data.repositoryOwner.repositories.nodes.length).toBe(1);
-      expect(response.data.repositoryOwner.repositories.pageInfo).toBeDefined();
-      expect(response.data.repositoryOwner.repositories.pageInfo.hasNextPage).toBe(false);
+      expect(response).not.toHaveProperty("errors");
+      expect(response).toHaveProperty("data.repositoryOwner.login", "lovely-org");
+      expect(response).toHaveProperty("data.repositoryOwner.repositories.nodes.length", 1);
+      expect(response).toHaveProperty(
+        "data.repositoryOwner.repositories.pageInfo.hasNextPage",
+        false,
+      );
     });
     it("responds successfully to graphql client", async () => {
       let request = await client(query, variables);
@@ -415,9 +417,9 @@ describe.sequential("graphql queries", () => {
           variables,
         }),
       });
-      let response = await request.json();
+      const response: unknown = await request.json();
       expect(request.status).toEqual(200);
-      expect(response.errors).toBe(undefined);
+      expect(response).not.toHaveProperty("errors");
     });
     it("responds successfully to graphql client", async () => {
       let request = await client(query, variables);
@@ -493,9 +495,9 @@ describe.sequential("graphql queries", () => {
           variables,
         }),
       });
-      let response = await request.json();
+      const response: unknown = await request.json();
       expect(request.status).toEqual(200);
-      expect(response.errors).toBe(undefined);
+      expect(response).not.toHaveProperty("errors");
     });
     it("responds successfully to graphql client", async () => {
       let request = await client(query, variables);
@@ -534,9 +536,9 @@ describe.sequential("graphql queries", () => {
           variables,
         }),
       });
-      let response = await request.json();
+      const response: unknown = await request.json();
       expect(request.status).toEqual(200);
-      expect(response.errors).toBe(undefined);
+      expect(response).not.toHaveProperty("errors");
     });
     it("responds successfully to graphql client", async () => {
       let request = await client(query, variables);
