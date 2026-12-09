@@ -3,7 +3,7 @@ import { defaultUser, simulation } from "../src/index.ts";
 import type { FoundationSimulatorListening } from "@simulacrum/foundation-simulator";
 
 import { stringify } from "querystring";
-import { decode, encode } from "base64-url";
+import { encode } from "base64-url";
 import { decodeJwt, type JWTPayload } from "jose";
 
 import Keygrip from "keygrip";
@@ -284,11 +284,7 @@ describe("Auth0 simulator", () => {
       });
     });
 
-    it("should return a 401 responsive with invalid credentials", async () => {
-      let { nonce } = JSON.parse(decode(code));
-
-      let invalidCode = encode(JSON.stringify({ nonce, username: "invalid-user" }));
-
+    it("refuses a code it didn't issue", async () => {
       let res: Response = await fetch(`${auth0Url}/oauth/token`, {
         method: "POST",
         headers: {
@@ -296,12 +292,12 @@ describe("Auth0 simulator", () => {
         },
         body: JSON.stringify({
           ...Fields,
-          code: invalidCode,
+          code: encode(JSON.stringify({ nonce: Fields.nonce, username: person.email })),
         }),
       });
 
-      expect(await res.text()).toBe("Unauthorized");
-      expect(res.status).toBe(401);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: "invalid_grant" });
     });
 
     describe("grant_type=password", () => {

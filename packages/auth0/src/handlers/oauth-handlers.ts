@@ -5,7 +5,8 @@ import { signingKey, JWKS } from "../auth/constants.ts";
 import { SignJWT } from "jose";
 import { createRulesRunner } from "../rules/rules-runner.ts";
 import type { ActionsRunner, PostLoginEvent } from "../actions/actions-runner.ts";
-import { deriveScope, createPersonQuery, decodeCode } from "./utils.ts";
+import { deriveScope, createPersonQuery } from "./utils.ts";
+import { findCode } from "../auth/login-transactions.ts";
 
 import type { Request } from "express";
 import type { RuleContext, RuleUser } from "../rules/types.ts";
@@ -77,7 +78,6 @@ export const createTokens = async ({
     user = findUser((person) => person.id === refreshToken.user.id);
 
     nonce = refreshToken.nonce;
-    assert(!!nonce, `400::No nonce in request`);
   } else {
     let result = verifyUserExistsInStore({
       simulationStore,
@@ -88,11 +88,8 @@ export const createTokens = async ({
     user = result.user;
     nonce = result.nonce;
 
-    let authorizeQuery =
-      nonce &&
-      simulationStore.schema.sessions.selectById(simulationStore.store.getState(), { id: nonce })
-        ?.authorizeQuery;
-    if (authorizeQuery) request = { ...request, query: authorizeQuery };
+    // Auth0 shows an authorization code login's Actions the /authorize query, not /oauth/token's
+    if (result.authorizeQuery) request = { ...request, query: result.authorizeQuery };
   }
 
   assert(!!user, "500::No user found");
@@ -159,6 +156,8 @@ export const createTokens = async ({
 };
 
 export class AccessDeniedError extends Error {}
+
+export class InvalidGrantError extends Error {}
 
 // event.transaction.protocol as Auth0 reports it for each grant
 const protocolOf = (grant_type: GrantType) =>
@@ -345,6 +344,7 @@ const verifyUserExistsInStore = ({
   let nonce: string | undefined;
   let username: string | undefined;
   let password: string | undefined;
+  let authorizeQuery: Record<string, unknown> | undefined;
 
   if (grant_type === "http://auth0.com/oauth/grant-type/passwordless/otp") {
     username = body.username;
@@ -355,8 +355,9 @@ const verifyUserExistsInStore = ({
     // specifically grant_type === 'authorization_code'
     // but naively using it to handle other cases at the moment
     assert(typeof code !== "undefined", "400::no code in /oauth/token");
-    ({ nonce, username } = decodeCode(code));
-    assert(!!username, `400::no nonce in store for ${code}`);
+    let grant = typeof code === "string" ? findCode(simulationStore, code) : undefined;
+    if (!grant) throw new InvalidGrantError("unknown authorization code");
+    ({ nonce, username, authorizeQuery } = grant);
   }
 
   let user: Auth0User | undefined = personQuery((person) => {
@@ -373,5 +374,5 @@ const verifyUserExistsInStore = ({
 
   assert(!!user, "401::Unauthorized");
 
-  return { user, nonce };
+  return { user, nonce, authorizeQuery };
 };

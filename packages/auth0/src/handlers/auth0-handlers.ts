@@ -4,13 +4,14 @@ import type { Auth0Configuration, QueryParams, ResponseModes } from "../types.ts
 import { createLoginRedirectHandler } from "./login-redirect.ts";
 import { createWebMessageHandler } from "./web-message.ts";
 import { loginView } from "../views/login.ts";
-import { AccessDeniedError, createTokens } from "./oauth-handlers.ts";
+import { AccessDeniedError, InvalidGrantError, createTokens } from "./oauth-handlers.ts";
 import { createActionsRunner } from "../actions/actions-runner.ts";
 import { assert } from "assert-ts";
 import { stringify } from "querystring";
 import { userNamePasswordForm } from "../views/username-password.ts";
 import { decodeJwt as decodeToken } from "jose";
-import { createPersonQuery, encodeCode } from "./utils.ts";
+import { createPersonQuery, firstString } from "./utils.ts";
+import { findTransaction, issueCode, recordLogin } from "../auth/login-transactions.ts";
 import { faker } from "@faker-js/faker";
 import { auth0UserSchema } from "../store/entities.ts";
 
@@ -25,8 +26,6 @@ export type Routes =
   | "/v2/logout"
   | "/userinfo"
   | "/passwordless/start";
-
-export type AuthSession = { username: string; nonce: string };
 
 type LoggerArgs = Parameters<typeof console.dir>;
 
@@ -51,8 +50,8 @@ export const createAuth0Handlers = (
   let personQuery = createPersonQuery(simulationStore);
 
   let authorizeHandlers: Record<ResponseModes, RequestHandler> = {
-    query: createLoginRedirectHandler(options),
-    web_message: createWebMessageHandler(),
+    query: createLoginRedirectHandler(options, simulationStore),
+    web_message: createWebMessageHandler(simulationStore),
   };
 
   let logger = createLogger(debug);
@@ -73,18 +72,6 @@ export const createAuth0Handlers = (
       let currentUser = req.query.currentUser as string | undefined;
 
       assert(!!req.session, "no session");
-
-      // Auth0 shows an authorization code login's Actions the /authorize query, not /oauth/token's
-      let nonce = req.query.nonce;
-      if (typeof nonce === "string" && nonce) {
-        simulationStore.store.dispatch(
-          simulationStore.actions.batchUpdater([
-            simulationStore.schema.sessions.patch({
-              [nonce]: { nonce, authorizeQuery: req.query as Record<string, unknown> },
-            }),
-          ]),
-        );
-      }
 
       if (currentUser) {
         // the request is a silent login.
@@ -143,10 +130,10 @@ export const createAuth0Handlers = (
       logger.log({
         "/usernamepassword/login": { body: req.body, query: req.query },
       });
-      let { username, nonce, password } = req.body;
+      let { username, state, password } = req.body;
 
       assert(!!username, "no username in /usernamepassword/login");
-      assert(!!nonce, "no nonce in /usernamepassword/login");
+      assert(!!state, "no state in /usernamepassword/login");
       assert(!!req.session, "no session");
 
       let user = personQuery(
@@ -177,14 +164,7 @@ export const createAuth0Handlers = (
       }
 
       req.session.username = username;
-
-      simulationStore.store.dispatch(
-        simulationStore.actions.batchUpdater([
-          simulationStore.schema.sessions.patch({
-            [nonce]: { username, nonce },
-          }),
-        ]),
-      );
+      recordLogin(simulationStore, state, username);
 
       res.status(200).send(userNamePasswordForm(req.body));
     },
@@ -248,17 +228,22 @@ export const createAuth0Handlers = (
         "/login/callback": { body: req.body, query: req.query, wctx },
       });
 
-      let { redirect_uri, nonce } = wctx;
+      let transaction = findTransaction(simulationStore, wctx.state);
+      let username = transaction?.username;
+      assert(!!username, "400::no login for this state");
 
-      const session = simulationStore.schema.sessions.selectById(simulationStore.store.getState(), {
-        id: nonce,
-      });
+      // A login opened by /authorize answers that request. A caller that drove the login
+      // endpoints directly gets the values it passed along
+      let authorizeQuery = transaction?.authorizeQuery;
+      let request = authorizeQuery ?? wctx;
+      let redirect_uri = firstString(request.redirect_uri);
+      let state = firstString(request.state);
+      let nonce = firstString(request.nonce);
 
-      const { username } = session ?? {};
+      let code = issueCode(simulationStore, { username, nonce, authorizeQuery });
 
-      let encodedNonce = encodeCode(nonce, username);
-
-      let qs = stringify({ code: encodedNonce, ...wctx });
+      let { state: _, nonce: __, ...rest } = wctx;
+      let qs = stringify({ ...rest, code, ...(state && { state }), ...(nonce && { nonce }) });
 
       let routerUrl = `${redirect_uri}?${qs}`;
 
@@ -301,6 +286,8 @@ export const createAuth0Handlers = (
       } catch (error) {
         if (error instanceof AccessDeniedError) {
           res.status(403).json({ error: "access_denied", error_description: error.message });
+        } else if (error instanceof InvalidGrantError) {
+          res.status(400).json({ error: "invalid_grant", error_description: error.message });
         } else {
           next(error);
         }

@@ -263,7 +263,7 @@ Actions run on every login and refresh token exchange through `/oauth/token`, af
 
 Metadata is never added to the tokens unless an action sets it as a claim. An error thrown by an action ends the flow, as `api.access.deny` does, and `/oauth/token` responds with that error. As in Auth0, the actions together have 20 seconds to finish, after which the flow ends with a `Script execution time exceeded` error. Actions run in the simulator's own process, so the limit ends a wait but not synchronous code: an action stuck in a loop that never yields blocks the simulator, as it would any Node process.
 
-Unlike Auth0, actions run when `/oauth/token` issues the tokens rather than during `/authorize`. So in the authorization code flow, a denied login fails at the code exchange rather than redirecting with an error. `event.request.query` is still the original `/authorize` query, as in Auth0, when `/authorize` has a `nonce` (as the Auth0 SDKs always send), so custom `ext-*` parameters reach the action, but the rest of `event.request` describes the `/oauth/token` request.
+Unlike Auth0, actions run when `/oauth/token` issues the tokens rather than during `/authorize`. So in the authorization code flow, a denied login fails at the code exchange rather than redirecting with an error. `event.request.query` is still the original `/authorize` query, as in Auth0, so custom `ext-*` parameters reach the action, but the rest of `event.request` describes the `/oauth/token` request.
 
 ### Rules
 
@@ -295,6 +295,10 @@ The following endpoints have been assigned handlers:
 - `/.well-known/jwks.json`
 - `/.well-known/openid-configuration`
 - `/lo/reset` (password-change ticket page)
+
+### Login flow
+
+As on Auth0's own login page, `/authorize` opens a login transaction and sends the login page its id as `state`, keeping the client's `state` and `nonce` with the authorization request. `/usernamepassword/login` records who logged in on that transaction, and `/login/callback` answers the authorization request with an opaque `code` and the client's own `state`. `/oauth/token` exchanges the code for the user, the client's `nonce` (if it sent one) and the `/authorize` query. A code the simulator didn't issue gets `400` `invalid_grant`. A caller that drives `/usernamepassword/login` and `/login/callback` itself, without `/authorize`, can name any `state`, and the callback redirects to the `redirect_uri`, `state` and `nonce` it passes along.
 
 ### Signup
 
