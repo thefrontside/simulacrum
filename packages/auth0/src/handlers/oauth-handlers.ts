@@ -6,7 +6,7 @@ import { SignJWT } from "jose";
 import { createRulesRunner } from "../rules/rules-runner.ts";
 import type { ActionsRunner, PostLoginEvent } from "../actions/actions-runner.ts";
 import { deriveScope, createPersonQuery } from "./utils.ts";
-import { findCode } from "../auth/login-transactions.ts";
+import { redeemCode } from "../auth/login-transactions.ts";
 
 import type { Request } from "express";
 import type { RuleContext, RuleUser } from "../rules/types.ts";
@@ -355,7 +355,7 @@ const verifyUserExistsInStore = ({
     // specifically grant_type === 'authorization_code'
     // but naively using it to handle other cases at the moment
     assert(typeof code !== "undefined", "400::no code in /oauth/token");
-    let grant = typeof code === "string" ? findCode(simulationStore, code) : undefined;
+    let grant = typeof code === "string" ? redeemCode(simulationStore, code) : undefined;
     if (!grant) throw new InvalidGrantError("unknown authorization code");
     ({ nonce, username, authorizeQuery } = grant);
   }

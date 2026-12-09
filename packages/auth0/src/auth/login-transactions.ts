@@ -45,8 +45,16 @@ export const issueCode = (
   return code;
 };
 
-export const findCode = (
+// a code can be exchanged once, as in Auth0
+export const redeemCode = (
   store: ExtendedSimulationStore,
   code: string,
-): AuthorizationCode | undefined =>
-  store.schema.authorizationCodes.selectById(store.store.getState(), { id: code });
+): AuthorizationCode | undefined => {
+  let grant = store.schema.authorizationCodes.selectById(store.store.getState(), { id: code });
+  if (grant) {
+    store.store.dispatch(
+      store.actions.batchUpdater([store.schema.authorizationCodes.remove([code])]),
+    );
+  }
+  return grant;
+};

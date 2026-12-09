@@ -79,6 +79,18 @@ describe("login transactions", () => {
     expect(decodeJwt(id_token)).toMatchObject({ sub: person.id, nonce: "client-nonce" });
   });
 
+  it("exchanges a code only once", async () => {
+    let { callback } = await login({ state: "s", nonce: "n" });
+    let code = callback.searchParams.get("code")!;
+
+    let first = await token({ grant_type: "authorization_code", code });
+    let second = await token({ grant_type: "authorization_code", code });
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(400);
+    expect(await second.json()).toMatchObject({ error: "invalid_grant" });
+  });
+
   it("logs in without a nonce", async () => {
     let { loginPage, callback } = await login({ state: "s" });
     let res = await token({

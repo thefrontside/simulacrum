@@ -298,7 +298,7 @@ The following endpoints have been assigned handlers:
 
 ### Login flow
 
-As on Auth0's own login page, `/authorize` opens a login transaction and sends the login page its id as `state`, keeping the client's `state` and `nonce` with the authorization request. `/usernamepassword/login` records who logged in on that transaction, and `/login/callback` answers the authorization request with an opaque `code` and the client's own `state`. `/oauth/token` exchanges the code for the user, the client's `nonce` (if it sent one) and the `/authorize` query. A code the simulator didn't issue gets `400` `invalid_grant`. A caller that drives `/usernamepassword/login` and `/login/callback` itself, without `/authorize`, can name any `state`, and the callback redirects to the `redirect_uri`, `state` and `nonce` it passes along.
+As on Auth0's own login page, `/authorize` opens a login transaction and sends the login page its id as `state`, keeping the client's `state` and `nonce` with the authorization request. `/usernamepassword/login` records who logged in on that transaction, and `/login/callback` answers the authorization request with an opaque `code` and the client's own `state`. `/oauth/token` exchanges the code for the user, the client's `nonce` (if it sent one) and the `/authorize` query. A code can be exchanged only once, as in Auth0, and a code that was already exchanged or that the simulator didn't issue gets `400` `invalid_grant`. A caller that drives `/usernamepassword/login` and `/login/callback` itself, without `/authorize`, can name any `state`, and the callback redirects to the `redirect_uri`, `state` and `nonce` it passes along.
 
 ### Signup
 
