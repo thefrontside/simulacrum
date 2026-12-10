@@ -168,10 +168,13 @@ describe("login transactions", () => {
       })}`,
       { headers: { cookie: sessionCookie({ username: person.email }) } },
     );
-    let code = /"code":"([^"]+)"/.exec(await res.text())?.[1] ?? "";
+    let html = await res.text();
+    let code = /"code":"([^"]+)"/.exec(html)?.[1] ?? "";
 
     let exchange = await token({ grant_type: "authorization_code", code });
 
+    // RFC 9207: every authorization response names the issuer, as discovery advertises
+    expect(html).toContain(`"iss":"${auth0Url}/"`);
     expect(exchange.status).toBe(200);
     let { id_token } = (await exchange.json()) as Record<string, string>;
     expect(decodeJwt(id_token)).toMatchObject({ sub: person.id, nonce: "n" });
