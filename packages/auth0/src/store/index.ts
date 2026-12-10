@@ -16,13 +16,19 @@ import {
   convertInitialStateToStoreState,
   defaultUser,
   type Auth0User,
-  type AuthSession,
+  type AuthorizationCode,
+  type LoginTransaction,
   type PasswordTicket,
   type Auth0InitialStore,
 } from "./entities.ts";
 
 export type ExtendedSchema = ({ slice }: ExtendSimulationSchema) => {
-  sessions: (n: string) => TableOutput<AuthSession, AnyState, AuthSession | undefined>;
+  transactions: (
+    n: string,
+  ) => TableOutput<LoginTransaction, AnyState, LoginTransaction | undefined>;
+  authorizationCodes: (
+    n: string,
+  ) => TableOutput<AuthorizationCode, AnyState, AuthorizationCode | undefined>;
   users: (n: string) => TableOutput<Auth0User, AnyState, Auth0User | undefined>;
   passwordTickets: (n: string) => TableOutput<PasswordTicket, AnyState, PasswordTicket | undefined>;
 };
@@ -41,7 +47,8 @@ const inputSchema =
 
     const extended = extendedSchema ? extendedSchema({ slice }) : {};
     let slices = {
-      sessions: slice.table<AuthSession>(),
+      transactions: slice.table<LoginTransaction>(),
+      authorizationCodes: slice.table<AuthorizationCode>(),
       passwordTickets: slice.table<PasswordTicket>(),
       users: slice.table<Auth0User>(
         !storeInitialState

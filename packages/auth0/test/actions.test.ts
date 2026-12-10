@@ -324,7 +324,7 @@ describe("post-login actions on /oauth/token", () => {
   let login = () =>
     token({ grant_type: "password", username: person.email, password: person.password });
 
-  // the authorization code flow, whose nonce the refresh grant requires
+  // the authorization code flow, through the endpoints the login page calls
   let codeLogin = async (authorizeParams: Record<string, string> = {}, nonce = "bm9uY2U=") => {
     let frontend = await frontendSimulation.listen();
     try {
@@ -340,21 +340,26 @@ describe("post-login actions on /oauth/token", () => {
         tenant: `localhost:${port}`,
       };
       let { tenant: _, connection: __, ...authorize } = fields;
-      await fetch(
+      let authorizeRes = await fetch(
         `${auth0Url}/authorize?${new URLSearchParams({ ...authorize, ...authorizeParams })}`,
         {
           redirect: "manual",
         },
       );
+      // the login page posts the state /authorize gave it, as auth0.js does
+      let loginState = new URL(authorizeRes.headers.get("location")!, auth0Url).searchParams.get(
+        "state",
+      );
+      let page = { ...fields, state: loginState };
       await fetch(`${auth0Url}/usernamepassword/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...fields, username: person.email, password: person.password }),
+        body: JSON.stringify({ ...page, username: person.email, password: person.password }),
       });
       let callback = await fetch(`${auth0Url}/login/callback`, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: `wctx=${encodeURIComponent(JSON.stringify(fields))}`,
+        body: `wctx=${encodeURIComponent(JSON.stringify(page))}`,
       });
       let code = new URL(callback.url).searchParams.get("code") as string;
       return await token({ grant_type: "authorization_code", code });
