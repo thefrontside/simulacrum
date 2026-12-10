@@ -1,5 +1,5 @@
 ---
-"@simulacrum/auth0-simulator": patch:deps
+"@simulacrum/auth0-simulator": minor:enhance
 ---
 
-Use Foundation's shared `port` and `protocol` options in the Auth0 CLI and get Router through Foundation's `/router` export.
+Use Foundation's shared CLI options and Router export in Auth0. Enables usage of `--delay-responses` or `DELAY_RESPONSES` to simulate response latency with a single value or a range such as `100-300` ms. Programmatic callers can pass a number or a `{ minimum, maximum }` range to `simulation()`.

@@ -38,6 +38,11 @@ It may be run directly from the `bin` script.
 npx @simulacrum/github-api-simulator
 ```
 
+Use `--delay-responses 250` or `DELAY_RESPONSES=250` to simulate a response delay around 250 ms.
+Use `--delay-responses 100-300` or `DELAY_RESPONSES=100-300` to simulate a delay randomly between 100 and 300 ms.
+In code, pass `delayResponses: 250` or a range such as `delayResponses: { minimum: 100, maximum: 300 }`
+to `simulation()`.
+
 If you need deeper control and want to input data, import the server and run it with a Nodejs script. It exports a named function, `simulation`, which you may use to start the server.
 
 ```js

@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { foundationCLIOptions } from "@simulacrum/foundation-simulator";
+import { foundationCLIOptions, foundationConfigSchema } from "@simulacrum/foundation-simulator/cli";
 import {
   cli,
   command,
@@ -33,8 +33,8 @@ const fieldDefaults = {
   audience: "https://thefrontside.auth0.com/api/v1/",
   clientID: "00000000000000000000000000000000",
   scope: "openid profile email offline_access",
-  protocol: "https",
-} satisfies Partial<Auth0Configuration>;
+  protocol: "https" as const,
+};
 
 const configFields = {
   port: z
@@ -42,7 +42,6 @@ const configFields = {
     .gt(2999, "port must be greater than 2999")
     .lt(10000, "port must be less than 10000")
     .optional(),
-  protocol: z.enum(["http", "https"]).optional(),
   domain: z.string().min(1, "domain is required").optional(),
   audience: z.string().min(1, "audience is required").optional(),
   clientID: z.string().max(32, "must be at most 32 characters long").optional(),
@@ -66,7 +65,7 @@ const configFields = {
 };
 
 // strict schema throws errors of unrecognized keys
-const configObjectSchema = z.object(configFields).strict();
+const configObjectSchema = foundationConfigSchema.extend(configFields);
 
 const configSchema = configObjectSchema.transform((input, context) => {
   let domainUrl =
@@ -143,7 +142,6 @@ export const auth0App = command(
   ),
   option(name("connection"), description("auth0 connection"), schema(configFields.connection)),
   toggle(name("disableSignup"), description("refuse public signups")),
-  option(name("protocol"), description("server protocol"), schema(configFields.protocol)),
   foundationCLIOptions,
   // to normalize protocol, domain an port
   transform(configSchema),

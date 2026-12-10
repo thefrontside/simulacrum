@@ -69,6 +69,7 @@ export const simulation = (
   return createFoundationSimulationServer<_GitHubSchema, _GitHubActions, _GitHubSelectors>({
     port: args.port ?? 3300,
     ...(args.protocol !== undefined && { protocol: args.protocol }),
+    ...(args.delayResponses !== undefined && { delayResponses: args.delayResponses }),
     simulationContextPage: "/simulation",
     extendStore: extendStoreConfig,
     extendRouter: extendRouter(args?.extend?.extendRouter),

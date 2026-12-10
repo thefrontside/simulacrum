@@ -14,6 +14,7 @@ import {
 } from "../src/router.ts";
 import { z } from "zod";
 import { foundationCLI, foundationCLIOptions, runFoundationCLI } from "../src/index.ts";
+import type { foundationConfigSchema } from "../src/cli.ts";
 import { testForCommandExport } from "./fixtures/command-export.ts";
 
 const app = foundationCLI(
@@ -38,13 +39,13 @@ describe("foundation CLI helpers", () => {
 
   it("parses common server options", () => {
     const result = parse(app, {
-      argv: ["--port", "4567", "--protocol", "https"],
+      argv: ["--port", "4567", "--protocol", "https", "--delay-responses", "0-250"],
     });
 
     expect(result).toMatchObject({
       ok: true,
       method: "execute",
-      model: { port: 4567, protocol: "https" },
+      model: { port: 4567, protocol: "https", delayResponses: { minimum: 0, maximum: 250 } },
     });
   });
 
@@ -55,15 +56,22 @@ describe("foundation CLI helpers", () => {
     );
     process.argv = [...originalArgv.slice(0, 2), "--port", "4567", "--protocol", "https"];
     vi.stubEnv("SIMULACRUM_TEST_FIXTURE", "dogs");
+    vi.stubEnv("DELAY_RESPONSES", "125");
     let executed = false;
 
     await runFoundationCLI(app, (model) => {
       expectTypeOf(model).toEqualTypeOf<{
         port: number | undefined;
         protocol: "http" | "https" | undefined;
+        delayResponses: number | { minimum: number; maximum: number } | undefined;
         fixture: string;
       }>();
-      expect(model).toEqual({ port: 4567, protocol: "https", fixture: "dogs" });
+      expect(model).toEqual({
+        port: 4567,
+        protocol: "https",
+        delayResponses: 125,
+        fixture: "dogs",
+      });
       executed = true;
     });
 
@@ -78,6 +86,7 @@ describe("foundation CLI helpers", () => {
       expectTypeOf(result.model).toEqualTypeOf<{
         port: number | undefined;
         protocol: "http" | "https" | undefined;
+        delayResponses: number | { minimum: number; maximum: number } | undefined;
         fixture: string;
       }>();
     }
@@ -141,10 +150,7 @@ describe("foundation CLI helpers", () => {
     const result = parse(app, { argv: ["--port", "4567", "--protocol", "https"] });
 
     if (result.ok && result.method === "execute") {
-      expectTypeOf(result.model).toEqualTypeOf<{
-        port: number | undefined;
-        protocol: "http" | "https" | undefined;
-      }>();
+      expectTypeOf(result.model).toEqualTypeOf<Required<z.output<typeof foundationConfigSchema>>>();
     }
 
     expect(result.ok && result.method === "execute" && result.model).toMatchObject({
@@ -162,6 +168,7 @@ describe("foundation CLI helpers", () => {
       expectTypeOf(result.model).toEqualTypeOf<{
         port: number | undefined;
         protocol: "http" | "https" | undefined;
+        delayResponses: number | { minimum: number; maximum: number } | undefined;
       }>();
     }
   });

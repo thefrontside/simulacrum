@@ -212,6 +212,7 @@ match the fields in the client application that is calling the auth0 server.
 | `connection`     | `--connection`      | `CONNECTION`      | Auth0 connection                 |
 | `disableSignup`  | `--disable-signup`  | `DISABLE_SIGNUP`  | Refuse public signups            |
 | `protocol`       | `--protocol`        | `PROTOCOL`        | Server protocol (https/http)     |
+| `delayResponses` | `--delay-responses` | `DELAY_RESPONSES` | Response delay in milliseconds   |
 
 The `scope` also accepts an array of objects containing `clientID`, `scope` and optionally
 `audience` to enable dynamic scopes from a single simulator (programmatic usage only). This should

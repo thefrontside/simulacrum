@@ -17,19 +17,43 @@ import {
 } from "@bomb.sh/router";
 import { z } from "zod";
 
-/** Reusable CLI extension providing the common foundation server options. */
+const delayMilliseconds = z.number().nonnegative();
+const delayRange = z
+  .object({ minimum: delayMilliseconds, maximum: delayMilliseconds })
+  .refine(
+    ({ minimum, maximum }) => minimum <= maximum,
+    "minimum delay must be at most the maximum delay",
+  );
+
+/** Schema for validating the shared server options in config files. */
+export const foundationConfigSchema = z.strictObject({
+  port: z.number().int().positive().max(65535).optional(),
+  protocol: z.enum(["http", "https"]).optional(),
+  delayResponses: z.preprocess((value) => {
+    if (typeof value !== "string") return value;
+    const range = /^(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)$/.exec(value);
+    return range ? { minimum: Number(range[1]), maximum: Number(range[2]) } : value;
+  }, z.union([delayMilliseconds, delayRange]).optional()),
+});
+
+/** Reusable CLI extension providing the common server options. */
 export const foundationCLIOptions = extend(
   option(
     name("port"),
     description("port to listen on"),
     cli(["--port", "-p"]),
-    schema(z.number().int().positive().max(65535).optional()),
+    schema(foundationConfigSchema.shape.port),
   ),
   option(
     name("protocol"),
     description("server protocol"),
     cli(["--protocol"]),
-    schema(z.enum(["http", "https"]).optional()),
+    schema(foundationConfigSchema.shape.protocol),
+  ),
+  option(
+    name("delayResponses"),
+    description("response delay in milliseconds, as a number or MIN-MAX"),
+    schema(foundationConfigSchema.shape.delayResponses),
   ),
 );
 
