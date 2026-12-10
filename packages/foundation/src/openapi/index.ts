@@ -14,7 +14,7 @@ export type {
   OpenApiResponseForPath,
   OpenApiSchemaType,
 } from "./static-types.ts";
-export { mockResponseForOperation } from "./mock.ts";
+export { createMockResponseGenerator } from "./mock.ts";
 export {
   defaultResponseStatus,
   normalizeMediaType,

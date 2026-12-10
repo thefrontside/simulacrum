@@ -3,12 +3,23 @@ import RandExp from "randexp";
 import { createOpenApiSchemaConverter, type SchemaOptions } from "./schema.ts";
 
 const skipSample = Symbol("skip sample");
-const faker = new Faker({ locale: [en, base] });
-faker.setDefaultRefDate("2025-01-01T00:00:00.000Z");
+const maxMockAttempts = 8;
+
+export function createMockFaker(): Faker {
+  const faker = new Faker({ locale: [en, base] });
+  faker.seed(0);
+  faker.setDefaultRefDate("2025-01-01T00:00:00.000Z");
+  return faker;
+}
+
+export type PathParams = Readonly<Record<string, unknown>>;
+type PersonNames = { firstName?: string; lastName?: string };
 
 export type MockSchemaOptions = Pick<SchemaOptions, "formatValidators" | "strictSchemas">;
 
 interface SamplingContext {
+  faker: Faker;
+  personNames: PersonNames;
   convert: ReturnType<typeof createOpenApiSchemaConverter>;
   hints: WeakMap<object, Map<string | undefined, unknown>>;
   resolveRef: (ref: string, baseUri?: string) => unknown;
@@ -19,36 +30,64 @@ interface SamplingContext {
   propertyName?: string;
 }
 
-export function sampleOpenApiSchema(
+export function createSchemaSampler(
+  faker: Faker,
   schema: unknown,
   resolveRef: SamplingContext["resolveRef"],
   responseExamples: Iterable<unknown>,
   options: MockSchemaOptions,
-): unknown {
+): (params: PathParams) => unknown {
   const convert = createOpenApiSchemaConverter({ ...options, resolveRef, mode: "response" });
   const validator = convert(schema);
   for (const example of responseExamples) {
-    if (validator.safeParse(example).success) return example;
+    if (validator.safeParse(example).success) return () => example;
   }
 
-  // Use the same starting point for every sample regardless of request order.
-  faker.seed(0);
-  const context = {
+  const context: SamplingContext = {
+    faker,
+    personNames: {},
     convert,
-    hints: new WeakMap<object, Map<string | undefined, unknown>>(),
+    hints: new WeakMap(),
     resolveRef,
     depth: 0,
-    refs: new Set<string>(),
+    refs: new Set(),
     useExamplesAndDefaults: true,
   };
   if (schema && typeof schema === "object") {
     const hint = validatedHint(schema, context);
-    if (hint !== undefined) return hint;
+    if (hint !== undefined) return () => hint;
   }
 
+  const samples = new Map<string, { value: unknown } | Error>();
+  return (params) => {
+    const key = JSON.stringify(Object.keys(params).sort().map((name) => [name, params[name]]));
+    let sample = samples.get(key);
+    if (sample === undefined) {
+      try {
+        sample = { value: generateValidatedSample(schema, validator, context, personNamesFromParams(params)) };
+      } catch (error) {
+        sample = error instanceof Error ? error : new Error(String(error));
+      }
+      samples.set(key, sample);
+    }
+    if (sample instanceof Error) throw sample;
+    return sample.value;
+  };
+}
+
+function generateValidatedSample(
+  schema: unknown,
+  validator: ReturnType<SamplingContext["convert"]>,
+  context: SamplingContext,
+  personNames: PersonNames,
+): unknown {
   let lastError: string | undefined;
-  for (let attempt = 0; attempt < 8; attempt += 1) {
-    const candidate = generate(schema, { ...context, useExamplesAndDefaults: attempt === 0 }, false);
+  for (let attempt = 0; attempt < maxMockAttempts; attempt += 1) {
+    const candidate = generate(schema, {
+      ...context,
+      personNames: attempt < maxMockAttempts - 1 ? personNames : {},
+      useExamplesAndDefaults: attempt === 0,
+    }, false);
     const parsed = validator.safeParse(candidate);
     if (parsed.success) return parsed.data;
     lastError = parsed.error.issues
@@ -57,8 +96,19 @@ export function sampleOpenApiSchema(
   }
 
   throw new Error(
-    `Unable to generate a valid mock after 8 attempts${lastError ? `: ${lastError}` : ""}`,
+    `Unable to generate a valid mock after ${maxMockAttempts} attempts${lastError ? `: ${lastError}` : ""}`,
   );
+}
+
+function personNamesFromParams(params: PathParams): PersonNames {
+  const names: PersonNames = {};
+  for (const [key, value] of Object.entries(params)) {
+    if (typeof value !== "string" || value.length === 0) continue;
+    const name = key.replace(/[-_]/g, "").toLowerCase();
+    if (name === "firstname" || name === "givenname") names.firstName = value;
+    if (name === "lastname" || name === "familyname") names.lastName = value;
+  }
+  return names;
 }
 
 function* referencedSchemas(
@@ -104,6 +154,7 @@ function generate(schema: any, context: SamplingContext, checkHints = true): unk
 
   const baseUri = resolveBaseUri(schema.$id, context.baseUri);
   const scoped = { ...context, depth: context.depth + 1, baseUri };
+  const { faker } = context;
 
   if (checkHints && context.useExamplesAndDefaults) {
     const hint = validatedHint(schema, context);
@@ -154,9 +205,9 @@ function generate(schema: any, context: SamplingContext, checkHints = true): unk
     case "string":
       return generateString(schema, context);
     case "integer":
-      return generateNumber(schema, true);
+      return generateNumber(faker, schema, true);
     case "number":
-      return generateNumber(schema, false);
+      return generateNumber(faker, schema, false);
     case "boolean":
       return faker.datatype.boolean();
     case "null":
@@ -215,6 +266,7 @@ function generateUnion(
 }
 
 function generateObject(schema: any, context: SamplingContext): Record<string, unknown> {
+  const { faker } = context;
   const properties = schema.properties && typeof schema.properties === "object"
     ? Object.entries(schema.properties)
     : [];
@@ -275,6 +327,7 @@ function generateArray(schema: any, context: SamplingContext): unknown[] {
 }
 
 function generateString(schema: any, context: SamplingContext): string {
+  const { faker, personNames } = context;
   const min = Math.max(0, Number(schema.minLength) || 0);
   const max = Number.isFinite(schema.maxLength) ? Math.max(0, schema.maxLength) : 256;
 
@@ -286,11 +339,11 @@ function generateString(schema: any, context: SamplingContext): string {
     const urn = `urn:uuid:${uuid}`;
     if (accepts(urn)) return urn;
     return typeof schema.pattern === "string"
-      ? generatePatternString(schema.pattern, min, max, accepts)
+      ? generatePatternString(faker, schema.pattern, min, max, accepts)
       : uuid;
   }
 
-  if (typeof schema.pattern === "string") return generatePatternString(schema.pattern, min, max);
+  if (typeof schema.pattern === "string") return generatePatternString(faker, schema.pattern, min, max);
 
   const format = schema.format;
   const propertyName = (context.propertyName ?? "").toLowerCase();
@@ -298,7 +351,7 @@ function generateString(schema: any, context: SamplingContext): string {
   switch (format) {
     case "email":
     case "idn-email":
-      value = faker.internet.email();
+      value = faker.internet.email(personNames);
       break;
     case "date":
       value = faker.date.recent().toISOString().slice(0, 10);
@@ -353,13 +406,14 @@ function generateString(schema: any, context: SamplingContext): string {
       value = faker.internet.password({ length: Math.max(8, min) });
       break;
     default:
-      value = propertyString(propertyName) ?? faker.lorem.words({ min: 1, max: 4 });
+      value = propertyString(propertyName, context) ?? faker.lorem.words({ min: 1, max: 4 });
   }
 
-  return fitStringLength(value, min, max);
+  return fitStringLength(faker, value, min, max);
 }
 
 function generatePatternString(
+  faker: Faker,
   source: string,
   min: number,
   max: number,
@@ -372,7 +426,7 @@ function generatePatternString(
     generator.max = Math.min(max, Math.max(min, 16));
     generator.randInt = (min, max) => faker.number.int({ min, max });
     for (let attempt = 0; attempt < 8; attempt += 1) {
-      value = fitStringLength(generator.gen(), min, max);
+      value = fitStringLength(faker, generator.gen(), min, max);
       if (pattern.test(value) && (!accepts || accepts(value))) return value;
     }
   } catch {
@@ -381,24 +435,24 @@ function generatePatternString(
   return value;
 }
 
-function fitStringLength(value: string, min: number, max: number): string {
+function fitStringLength(faker: Faker, value: string, min: number, max: number): string {
   if (value.length < min) value += faker.string.alpha({ length: min - value.length });
   if (value.length > max) value = value.slice(0, max);
   return value;
 }
 
-function propertyString(name: string): string | undefined {
-  if (/(^|[_-])email$/.test(name)) return faker.internet.email();
-  if (/(^|[_-])(first_?name|given_?name)$/.test(name)) return faker.person.firstName();
-  if (/(^|[_-])(last_?name|family_?name)$/.test(name)) return faker.person.lastName();
-  if (/(^|[_-])(full_?name|name)$/.test(name)) return faker.person.fullName();
-  if (/(^|[_-])(username|login)$/.test(name)) return faker.internet.username();
+function propertyString(name: string, { faker, personNames }: SamplingContext): string | undefined {
+  if (/(^|[_-])email$/.test(name)) return faker.internet.email(personNames);
+  if (/(^|[_-])(first[-_]?name|given[-_]?name)$/.test(name)) return personNames.firstName ?? faker.person.firstName();
+  if (/(^|[_-])(last[-_]?name|family[-_]?name)$/.test(name)) return personNames.lastName ?? faker.person.lastName();
+  if (/(^|[_-])(full[-_]?name|name)$/.test(name)) return faker.person.fullName(personNames);
+  if (/(^|[_-])(username|login)$/.test(name)) return faker.internet.username(personNames);
   if (/(^|[_-])(url|uri|website)$/.test(name)) return faker.internet.url();
   if (/(^|[_-])(description|bio|summary|content)$/.test(name)) return faker.lorem.sentence();
   return undefined;
 }
 
-function generateNumber(schema: any, integer: boolean): number {
+function generateNumber(faker: Faker, schema: any, integer: boolean): number {
   let min = typeof schema.minimum === "number" ? schema.minimum : Number.NEGATIVE_INFINITY;
   let max = typeof schema.maximum === "number" ? schema.maximum : Number.POSITIVE_INFINITY;
   if (typeof schema.exclusiveMinimum === "number") {

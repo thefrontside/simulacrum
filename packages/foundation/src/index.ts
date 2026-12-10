@@ -14,7 +14,7 @@ import { z } from "zod";
 import {
   parseOpenApiSpec,
   generateOpenApiTypes,
-  mockResponseForOperation,
+  createMockResponseGenerator,
   buildRequestValidators,
   selectResponse,
   selectResponseContent,
@@ -465,6 +465,7 @@ export function createFoundationSimulationServer<
     };
 
     if (openapi) {
+      const mockResponseForOperation = createMockResponseGenerator();
       for (const [specIndex, spec] of openapi.entries()) {
         const specId = `openapi-${specIndex + 1}`;
         const { document, apiRoot, additionalOptions } = spec;
@@ -500,10 +501,6 @@ export function createFoundationSimulationServer<
               let validate = additionalOptions?.validate ?? true;
               let requestValidators: ReturnType<typeof buildRequestValidators> | undefined;
               const responseSchemas = new Map<string, ReturnType<typeof openApiSchemaToZod> | null>();
-              const mockResponses = new Map<
-                number | undefined,
-                ReturnType<typeof mockResponseForOperation> | Error
-              >();
 
               const getRequestValidators = () => {
                 if (requestValidators === undefined) {
@@ -589,22 +586,19 @@ export function createFoundationSimulationServer<
                   }
                 } else {
                   const statusCode = routeMetadata.url === "" ? undefined : routeMetadata.defaultCode;
-                  let responseMock = mockResponses.get(statusCode);
-                  if (!responseMock) {
-                    try {
-                      responseMock = mockResponseForOperation(
-                        routeInfo.operation,
-                        parsedSpec.document,
-                        statusCode,
-                        additionalOptions,
-                      );
-                    } catch (error) {
-                      responseMock = error instanceof Error ? error : new Error(String(error));
-                    }
-                    mockResponses.set(statusCode, responseMock);
-                  }
-                  if (responseMock instanceof Error) {
-                    return res.status(500).json({ error: responseMock.message });
+                  let responseMock: ReturnType<typeof mockResponseForOperation>;
+                  try {
+                    responseMock = mockResponseForOperation(
+                      routeInfo.operation,
+                      parsedSpec.document,
+                      statusCode,
+                      additionalOptions,
+                      parsed.params,
+                    );
+                  } catch (error) {
+                    return res.status(500).json({
+                      error: error instanceof Error ? error.message : String(error),
+                    });
                   }
                   const { status, mock, contentType } = responseMock;
                   const response = res.status(status);

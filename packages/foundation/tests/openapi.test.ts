@@ -6,7 +6,7 @@ import path from "node:path";
 import {
   buildRequestValidators,
   generateOpenApiTypes,
-  mockResponseForOperation,
+  createMockResponseGenerator,
   openApiSchemaToZod,
   parseOpenApiSpec,
 } from "../src/openapi/index.ts";
@@ -15,6 +15,7 @@ import { createFoundationSimulationServer } from "../src/index.ts";
 import type { Operation } from "../src/openapi/parser.ts";
 
 type RouteInventory = { routes: { path: string; detailUrl: string }[] };
+const mockResponseForOperation = createMockResponseGenerator();
 
 const typedOpenApiDocument = {
   openapi: "3.1.0",
@@ -221,14 +222,17 @@ describe("OpenAPI request and schema support", () => {
     )).toThrow(/Unable to generate a valid mock|Cannot generate an array/);
   });
 
-  test("reuses generated mocks across requests for the same operation", async () => {
+  test("binds path names to Faker inputs and saves a mock for each capture tuple", async () => {
     const document: Document = {
       openapi: "3.1.0",
       info: { title: "Stable generated mocks", version: "1" },
       paths: {
-        "/items/{id}": {
+        "/people/{firstName}/{last-name}": {
           get: {
-            parameters: [{ in: "path", name: "id", required: true, schema: { type: "integer" } }],
+            parameters: [
+              { in: "path", name: "firstName", required: true, schema: { type: "string" } },
+              { in: "path", name: "last-name", required: true, schema: { type: "string" } },
+            ],
             responses: {
               200: {
                 description: "Generated item",
@@ -236,10 +240,12 @@ describe("OpenAPI request and schema support", () => {
                   "application/json": {
                     schema: {
                       type: "object",
-                      required: ["token", "createdAt"],
+                      required: ["token", "createdAt", "fullName", "email"],
                       properties: {
                         token: { type: "string", format: "uuid" },
                         createdAt: { type: "string", format: "date-time" },
+                        fullName: { type: "string" },
+                        email: { type: "string", format: "email" },
                       },
                     },
                   },
@@ -256,13 +262,26 @@ describe("OpenAPI request and schema support", () => {
     const get = async (pathname: string) => {
       const response = await fetch(`http://localhost:${server.port}${pathname}`);
       expect(response.status).toBe(200);
-      return response.json();
+      return response.json() as Promise<{ token: string }>;
     };
     try {
-      const first = await get("/items/42");
-      expect(await get("/items/43")).toEqual(first);
-      expect(await get("/items/42")).toEqual(first);
-      expect(await get("/items/42/")).toEqual(first);
+      const [joann, concurrent] = await Promise.all([
+        get("/people/Joann/Osinski"),
+        get("/people/Joann/Osinski"),
+      ]);
+      expect(concurrent).toEqual(joann);
+      expect(joann).toMatchObject({
+        fullName: expect.stringMatching(/Joann Osinski/),
+        email: expect.stringMatching(/Joann/i),
+      });
+      const other = await get("/people/Taylor/Osinski");
+      expect(other).toMatchObject({
+        fullName: expect.stringMatching(/Taylor Osinski/),
+        email: expect.stringMatching(/Taylor/i),
+      });
+      expect(other.token).not.toBe(joann.token);
+      expect(await get("/people/Joann/Osinski/")).toEqual(joann);
+      expect(await get("/people/Taylor/Osinski")).toEqual(other);
     } finally {
       await server.ensureClose();
     }
@@ -380,9 +399,10 @@ describe("OpenAPI request and schema support", () => {
       openapi: "3.1.0",
       info: { title: "Mock examples", version: "1" },
       paths: {
-        "/groups": {
+        "/groups/{id}": {
           get: {
             operationId: "listGroups",
+            parameters: [{ in: "path", name: "id", required: true, schema: { type: "string" } }],
             responses: { 200: {
               description: "Group",
               content: { "application/json": {
@@ -415,8 +435,8 @@ describe("OpenAPI request and schema support", () => {
 
     try {
       expect(validateGroup).not.toHaveBeenCalled();
-      expect(await (await get("/groups")).json()).toBe("group-example");
-      expect(await (await get("/groups")).json()).toBe("group-example");
+      expect(await (await get("/groups/one")).json()).toBe("group-example");
+      expect(await (await get("/groups/two")).json()).toBe("group-example");
       expect(validateGroup.mock.calls).toEqual([["bad"], ["bad-schema-example"], ["group-example"]]);
 
       const broken = await get("/broken");
