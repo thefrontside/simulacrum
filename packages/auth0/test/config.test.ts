@@ -19,13 +19,33 @@ describe("CLI config parsing", () => {
   let envs = [{ name: "env", value: process.env as Record<string, string> }];
 
   it("parses config directly from argv", () => {
-    let result = getCLIConfig({ args: ["--port", "4567"], envs });
+    let result = getCLIConfig({ args: ["--port", "4567", "--delay-responses", "0-250"], envs });
 
     expect(result.type).toBe("config");
 
     if (result.type === "config") {
       expect(result.value.port).toBe(4567);
+      expect(result.value.delayResponses).toEqual({ minimum: 0, maximum: 250 });
     }
+  });
+
+  it("resolves a response delay from the environment above config values", () => {
+    const result = getCLIConfig({
+      args: [],
+      envs: [{ name: "env", value: { DELAY_RESPONSES: "25-125" } }],
+      values: [{ name: "test config", value: { delayResponses: 250 } }],
+    });
+
+    expect(result).toMatchObject({
+      type: "config",
+      value: { delayResponses: { minimum: 25, maximum: 125 } },
+    });
+  });
+
+  it("accepts a response delay range in programmatic options", () => {
+    const delayResponses = { minimum: 25, maximum: 125 };
+
+    expect(getConfig({ delayResponses }).delayResponses).toEqual(delayResponses);
   });
 
   it("loads a JSON config file before parsing remaining args", () => {

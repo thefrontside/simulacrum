@@ -43,6 +43,7 @@ import { delayMiddleware } from "./middleware/delay.ts";
 import { generateRoutesHTML } from "./routeTemplate.ts";
 import { createAppServer } from "./server.ts";
 import { sleep, type AnyState, type IdProp } from "starfx";
+export { foundationCLI, foundationCLIOptions, runFoundationCLI } from "./cli.ts";
 
 // for use in the OpenAPI handler functions
 type SimulationHandlerFunctions = (

@@ -38,6 +38,11 @@ It may be run directly from the `bin` script.
 npx @simulacrum/github-api-simulator
 ```
 
+Use `--delay-responses 250` or `DELAY_RESPONSES=250` to simulate a response delay around 250 ms.
+Use `--delay-responses 100-300` or `DELAY_RESPONSES=100-300` to simulate a delay randomly between 100 and 300 ms.
+In code, pass `delayResponses: 250` or a range such as `delayResponses: { minimum: 100, maximum: 300 }`
+to `simulation()`.
+
 If you need deeper control and want to input data, import the server and run it with a Nodejs script. It exports a named function, `simulation`, which you may use to start the server.
 
 ```js
@@ -49,7 +54,7 @@ app.listen(3300, () =>
 );
 ```
 
-It accepts an `{ initialState }` arg which allows one to define deeper data for the REST endpoints, and is required for GraphQL. You may additionaly `{ extend }` and provide more custom handling for your unique situation. This can also be used as a pattern to test updates to the simulator within your own setup prior to opening and discussing a pull request. It uses the `@simulacrum/foundation-simulator` which can referred to for documentation to `extend`.
+It accepts an `{ initialState }` arg which allows one to define deeper data for the REST endpoints, and is required for GraphQL. It also accepts `{ port, protocol }` for server configuration. You may additionaly `{ extend }` and provide more custom handling for your unique situation. This can also be used as a pattern to test updates to the simulator within your own setup prior to opening and discussing a pull request. It uses the `@simulacrum/foundation-simulator` which can referred to for documentation to `extend`.
 
 ## Authentication and Authorization
 

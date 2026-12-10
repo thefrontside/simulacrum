@@ -53,6 +53,56 @@ See the `./example` and `./tests` folders for integrated examples along with the
 
 ## API Reference
 
+### CLI composition
+
+For the common case, compose a command with `foundationCLI` and your simulator and let `runFoundationCLI`
+handle parsing, help/version output, errors, and execution:
+
+```ts
+import { name } from "@simulacrum/foundation-simulator/router";
+import { foundationCLI, runFoundationCLI } from "@simulacrum/foundation-simulator/cli";
+
+const app = foundationCLI(name("my-simulator"));
+await runFoundationCLI(app, async (options) => startSimulation(options));
+```
+
+`foundationCLI` takes the same start definition and router elements as `command()`. It adds the
+common server options before caller-provided elements, so caller transforms can read `port`,
+`protocol`, and `delayResponses`. Use `--delay-responses 250` for a delay around 250 ms or
+`--delay-responses 100-300` for a range. `DELAY_RESPONSES` accepts the same values.
+
+```ts
+import {
+  description,
+  name,
+  option,
+  schema,
+  version,
+} from "@simulacrum/foundation-simulator/router";
+import { foundationCLI, runFoundationCLI } from "@simulacrum/foundation-simulator/cli";
+import { z } from "zod";
+
+const app = foundationCLI(
+  name("my-simulator"),
+  description("Run my simulator."),
+  version("1.0.0"),
+  option(name("fixture"), schema(z.string().optional())),
+);
+
+await runFoundationCLI(app, async (options) => startSimulation(options));
+```
+
+`runFoundationCLI` reads `process.argv` and `process.env`. For custom input sources, call `@bomb.sh/router`'s
+`parse` directly. See the Auth0 simulator for an example that adds a config-file checkpoint and
+options on top of the shared options.
+
+`runFoundationCLI` executes only the root route. Namespaced commands such as the example below
+need a dispatcher that selects and runs child routes; use `runFoundationCLI` with an individual
+simulator command instead.
+
+Use the exported zod schema via `foundationConfigSchema.extend(...)` to include the shared fields in a custom config
+schema. The CLI and config schema use the same field validators, and Router infers the command model.
+
 ### `port`
 
 Pass a port number that may be used instead of the default, `9000`.

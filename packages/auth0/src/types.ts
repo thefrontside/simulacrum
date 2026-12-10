@@ -1,4 +1,6 @@
 import { z } from "zod";
+import type { ModelOf } from "@simulacrum/foundation-simulator/router";
+import type { auth0App } from "./config/get-config.ts";
 
 // An Action bound to a trigger, as Auth0 runs them: CommonJS source exporting `onExecutePostLogin`.
 // https://auth0.com/docs/customize/actions/explore-triggers/post-login
@@ -24,23 +26,15 @@ export type GrantType =
   | "refresh_token"
   | "http://auth0.com/oauth/grant-type/passwordless/otp";
 
-export type ScopeConfig =
-  | string
-  | { audience?: string | undefined; clientID: string; scope: string }[];
+type Auth0CLIModel = ModelOf<typeof auth0App>;
 
-export interface Auth0Configuration {
-  port: number;
-  audience: string;
-  clientID: string;
-  scope: ScopeConfig;
-  domain?: string | undefined;
-  clientSecret?: string | undefined;
-  rulesDirectory?: string | undefined;
-  actions?: ActionConfig[] | undefined;
-  connection?: string | undefined;
-  disableSignup?: boolean | undefined;
-  protocol?: "http" | "https" | undefined;
-}
+// Programmatic configs can omit domain and protocol. The CLI fills both during normalization.
+export type Auth0Configuration = Omit<Auth0CLIModel, "config" | "domain" | "protocol"> & {
+  domain?: Auth0CLIModel["domain"] | undefined;
+  protocol?: Auth0CLIModel["protocol"] | undefined;
+};
+
+export type ScopeConfig = Auth0Configuration["scope"];
 
 export type ResponseModes = "query" | "web_message";
 

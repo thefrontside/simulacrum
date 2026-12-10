@@ -39,6 +39,7 @@ export const simulation: Auth0Simulator = ({
   return createFoundationSimulationServer({
     ...(config.port !== undefined && { port: config.port }),
     protocol: config.protocol ?? "https",
+    ...(config.delayResponses !== undefined && { delayResponses: config.delayResponses }),
     extendStore: extendStore(parsedInitialState, extend?.extendStore),
     extendRouter: extendRouter(config, extend?.extendRouter, debug),
   })();

@@ -11,7 +11,7 @@ import type { ExtendedSimulationStore } from "../example/extensiveServer/store.t
 
 let basePort = 9050;
 let host = "http://localhost";
-let getPort = (task: Readonly<Test<{}> | Custom<{}>>) => {
+let getPort = (task: Readonly<Test | Custom>) => {
   let taskID = task.id;
   let endNumberAsString = taskID.split("_").at(-1);
   if (!endNumberAsString)
@@ -19,7 +19,7 @@ let getPort = (task: Readonly<Test<{}> | Custom<{}>>) => {
   let endNumber = parseInt(endNumberAsString, 10);
   return basePort + endNumber;
 };
-let getBaseUrl = (task: Readonly<Test<{}> | Custom<{}>>) => {
+let getBaseUrl = (task: Readonly<Test | Custom>) => {
   return `${host}:${getPort(task)}`;
 };
 

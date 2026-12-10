@@ -61,7 +61,6 @@
     "tsc": "tsc --noEmit"
   },
   "dependencies": {
-    "@bomb.sh/router": "^0.8.0",
     "@faker-js/faker": "catalog:",
     "@simulacrum/foundation-simulator": "^0.8.0",
     "assert-ts": "^0.3.4",

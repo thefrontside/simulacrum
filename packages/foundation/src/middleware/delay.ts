@@ -29,16 +29,12 @@ export function delayMiddleware(delayResponses?: number | { minimum: number; max
 }
 
 function calculateTimeoutDuration(min: number | undefined, max: number | undefined): number {
-  if (max && !min) {
-    // sets the timeout at +/- 20% of configured max
-    return max * 0.8 + max * 0.4 * Math.random();
-  } else if (min && !max) {
-    // sets the timeout at +/- 20% of configured max
-    return min * 0.8 + min * 0.4 * Math.random();
-  } else if (max && min) {
+  if (min !== undefined && max !== undefined) {
     const timeoutRange = max - min;
     return min + timeoutRange * Math.random();
   }
 
-  return 0;
+  // A single delay gets +/- 20% jitter.
+  const delay = min ?? max ?? 0;
+  return delay * 0.8 + delay * 0.4 * Math.random();
 }

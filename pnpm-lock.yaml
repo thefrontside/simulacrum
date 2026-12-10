@@ -47,9 +47,6 @@ importers:
 
   packages/auth0:
     dependencies:
-      '@bomb.sh/router':
-        specifier: ^0.8.0
-        version: 0.8.0
       '@faker-js/faker':
         specifier: 'catalog:'
         version: 10.6.0
@@ -116,6 +113,9 @@ importers:
 
   packages/foundation:
     dependencies:
+      '@bomb.sh/router':
+        specifier: ^0.8.1
+        version: 0.8.1
       ajv-formats:
         specifier: ^3.0.1
         version: 3.0.1(ajv@8.20.0)
@@ -140,6 +140,9 @@ importers:
       starfx:
         specifier: ^0.16.1
         version: 0.16.1
+      zod:
+        specifier: ^4.4.3
+        version: 4.6.7
     devDependencies:
       '@types/cors':
         specifier: ^2.8.19
@@ -162,9 +165,6 @@ importers:
       assert-ts:
         specifier: ^0.3.4
         version: 0.3.4
-      express:
-        specifier: ^5.2.1
-        version: 5.2.1
       graphql:
         specifier: ^16.9.0
         version: 16.13.2
@@ -352,8 +352,8 @@ packages:
     resolution: {integrity: sha512-p7/ABylAYlexb31wtRdIfH9L9A0Z2T/9H6zAqzqndkY2PLkvNNc580wGhp/gGKN4Sp9sQvSkhc6Oga8/O+wTyw==}
     engines: {node: ^22.18.0 || >=24.11.0}
 
-  '@bomb.sh/router@0.8.0':
-    resolution: {integrity: sha512-9Y0fA76+dlFL8aRf8PVfgXrI0qHr4GQrLLv09E75tGRqCtCI5+E/ZzLnyTGJMo/j4CzYt44c4jdXDLv+m9/g9g==}
+  '@bomb.sh/router@0.8.1':
+    resolution: {integrity: sha512-VCa8aT4DD0lex871dY3z48nS27VnTjlXPPSBBl8nIexvQAo8AYHajaIXEQSmHTeOG+zHWqtQiRU1k+uR03QZtQ==}
     engines: {node: '>= 20'}
 
   '@braidai/lang@1.1.2':
@@ -3590,7 +3590,7 @@ snapshots:
       '@babel/helper-string-parser': 8.0.0-rc.6
       '@babel/helper-validator-identifier': 8.0.0-rc.6
 
-  '@bomb.sh/router@0.8.0':
+  '@bomb.sh/router@0.8.1':
     dependencies:
       '@standard-schema/spec': 1.1.0
 
