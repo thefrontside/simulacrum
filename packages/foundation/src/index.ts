@@ -270,6 +270,7 @@ export function createFoundationSimulationServer<
       validate?: boolean;
       strictSchemas?: boolean;
       formatValidators?: OpenApiFormatValidators;
+      readOnlyInRequests?: "ignore" | "reject";
       generateTypes?: OpenApiStartupGenerateTypesOptions;
     };
   }[];
@@ -499,6 +500,10 @@ export function createFoundationSimulationServer<
               let validate = additionalOptions?.validate ?? true;
               let requestValidators: ReturnType<typeof buildRequestValidators> | undefined;
               const responseSchemas = new Map<string, ReturnType<typeof openApiSchemaToZod> | null>();
+              const mockResponses = new Map<
+                number | undefined,
+                ReturnType<typeof mockResponseForOperation> | Error
+              >();
 
               const getRequestValidators = () => {
                 if (requestValidators === undefined) {
@@ -509,6 +514,9 @@ export function createFoundationSimulationServer<
                           ...(additionalOptions?.strictSchemas ? { strictSchemas: true } : {}),
                           ...(additionalOptions?.formatValidators
                             ? { formatValidators: additionalOptions.formatValidators }
+                            : {}),
+                          ...(additionalOptions?.readOnlyInRequests
+                            ? { readOnlyInRequests: additionalOptions.readOnlyInRequests }
                             : {}),
                         },
                       )
@@ -580,11 +588,25 @@ export function createFoundationSimulationServer<
                     nextHandler(error);
                   }
                 } else {
-                  let { status, mock, contentType } = mockResponseForOperation(
-                    routeInfo.operation,
-                    parsedSpec.document,
-                    routeMetadata.url === "" ? undefined : routeMetadata.defaultCode,
-                  );
+                  const statusCode = routeMetadata.url === "" ? undefined : routeMetadata.defaultCode;
+                  let responseMock = mockResponses.get(statusCode);
+                  if (!responseMock) {
+                    try {
+                      responseMock = mockResponseForOperation(
+                        routeInfo.operation,
+                        parsedSpec.document,
+                        statusCode,
+                        additionalOptions,
+                      );
+                    } catch (error) {
+                      responseMock = error instanceof Error ? error : new Error(String(error));
+                    }
+                    mockResponses.set(statusCode, responseMock);
+                  }
+                  if (responseMock instanceof Error) {
+                    return res.status(500).json({ error: responseMock.message });
+                  }
+                  const { status, mock, contentType } = responseMock;
                   const response = res.status(status);
                   if (contentType) response.set("Content-Type", contentType);
                   if (!contentType || isJsonMediaType(contentType)) return response.json(mock);

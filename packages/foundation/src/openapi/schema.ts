@@ -18,6 +18,7 @@ export interface SchemaOptions {
   resolveRef?: (ref: string, baseUri?: string) => unknown;
   strictSchemas?: boolean;
   formatValidators?: OpenApiFormatValidators;
+  readOnlyInRequests?: "ignore" | "reject";
   onUnsupportedSchema?: (keywords: string[]) => void;
 }
 
@@ -32,7 +33,12 @@ export function openApiSchemaToZod(
   schema: unknown,
   options: SchemaOptions = {},
 ): ZodTypeAny {
-  return new SchemaConverter(options).convert(schema);
+  return createOpenApiSchemaConverter(options)(schema);
+}
+
+export function createOpenApiSchemaConverter(options: SchemaOptions) {
+  const converter = new SchemaConverter(options);
+  return (schema: unknown, baseUri?: string): ZodTypeAny => converter.convert(schema, [], baseUri);
 }
 
 class SchemaConverter {
@@ -74,24 +80,10 @@ class SchemaConverter {
     this.baseUri = schemaBaseUri;
     try {
       let converted: ZodTypeAny;
-      if (typeof objectSchema.$ref === "string") {
+      if (typeof objectSchema.$ref === "string" || typeof objectSchema.$dynamicRef === "string") {
         converted = this.convertReference(
           objectSchema,
-          this.options.resolveRef?.(objectSchema.$ref, schemaBaseUri) ?? false,
-          scopedAnchors,
-          schemaBaseUri,
-        );
-      } else if (typeof objectSchema.$dynamicRef === "string") {
-        const target = this.options.resolveRef?.(objectSchema.$dynamicRef, schemaBaseUri);
-        const anchor = target && typeof target === "object"
-          ? (target as Record<string, unknown>).$dynamicAnchor
-          : undefined;
-        const dynamicTarget = typeof anchor === "string"
-          ? scopedAnchors.find((candidate) => (candidate as Record<string, unknown>).$dynamicAnchor === anchor)
-          : undefined;
-        converted = this.convertReference(
-          objectSchema,
-          dynamicTarget ?? target ?? false,
+          this.resolveReference(objectSchema, scopedAnchors, schemaBaseUri) ?? false,
           scopedAnchors,
           schemaBaseUri,
         );
@@ -104,6 +96,43 @@ class SchemaConverter {
       this.dynamicScope = previousScope;
       this.baseUri = previousBaseUri;
     }
+  }
+
+  private resolveReference(
+    schema: Record<string, unknown>,
+    scope: object[],
+    baseUri: string | undefined,
+  ): unknown {
+    if (typeof schema.$ref === "string") return this.options.resolveRef?.(schema.$ref, baseUri);
+    if (typeof schema.$dynamicRef !== "string") return undefined;
+
+    const target = this.options.resolveRef?.(schema.$dynamicRef, baseUri);
+    const anchor = target && typeof target === "object"
+      ? (target as Record<string, unknown>).$dynamicAnchor
+      : undefined;
+    return typeof anchor === "string"
+      ? scope.find((candidate) => (candidate as Record<string, unknown>).$dynamicAnchor === anchor) ?? target
+      : target;
+  }
+
+  private isReadOnlyProperty(
+    schema: unknown,
+    seen = new Set<object>(),
+    baseUri = this.baseUri,
+  ): boolean {
+    if (!schema || typeof schema !== "object" || seen.has(schema)) return false;
+    seen.add(schema);
+    const property = schema as Record<string, unknown>;
+    if (property.readOnly === true) return true;
+
+    const propertyBaseUri = resolveSchemaBaseUri(property.$id, baseUri);
+    return this.isReadOnlyProperty(
+      this.resolveReference(property, this.dynamicScope, propertyBaseUri),
+      seen,
+      propertyBaseUri,
+    ) || (Array.isArray(property.allOf) && property.allOf.some(
+      (branch) => this.isReadOnlyProperty(branch, seen, propertyBaseUri),
+    ));
   }
 
   private scopeKey(scope: object[]): string {
@@ -382,9 +411,14 @@ class SchemaConverter {
 
     for (const [name, propertyValue] of Object.entries(schema.properties ?? {})) {
       const property = propertyValue as Record<string, any>;
-      const excluded = (this.options.mode === "request" && property?.readOnly) ||
-        (this.options.mode === "response" && property?.writeOnly);
-      if (excluded) {
+      if (this.options.mode === "request" && this.isReadOnlyProperty(property)) {
+        required.delete(name);
+        shape[name] = this.options.readOnlyInRequests === "reject"
+          ? z.never({ error: `Read-only property '${name}' is not allowed in requests` }).optional()
+          : z.unknown().optional();
+        continue;
+      }
+      if (this.options.mode === "response" && property?.writeOnly) {
         required.delete(name);
         continue;
       }
