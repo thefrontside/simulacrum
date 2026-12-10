@@ -16,7 +16,7 @@ import { useControlPlane } from "./control-plane.ts";
 import { getOperationMetadata } from "./operation-metadata.ts";
 import type { ServiceInfo, ServiceStatusRecord } from "./service-status.ts";
 export type { ServiceInfo } from "./service-status.ts";
-import { selectServices } from "./select-services.ts";
+import { selectServices, startupOrderDependencies } from "./select-services.ts";
 import { consumeGraphLauncher } from "./launch-metadata.ts";
 import { GraphLauncher } from "./service-graph-context.ts";
 
@@ -35,7 +35,7 @@ export type ServiceDefinition<S, T = unknown> = {
   watch?: string[];
   // debounce in milliseconds to coalesce rapid changes for this service
   watchDebounce?: number;
-  dependsOn?: { startup: readonly S[]; restart?: readonly S[] };
+  dependsOn?: { startup?: readonly S[]; waitFor?: readonly S[]; restart?: readonly S[] };
   options?: {
     // Keep an options object for future expansion or hooks; currently unused when operation is present
   };
@@ -257,7 +257,7 @@ export function useServiceGraph<S extends ServiceMap>(
       function* waitDeps(name: string, restartCount: number): Operation<void> {
         const deps =
           restartCount === 0
-            ? (effectiveServices[name].dependsOn?.startup ?? [])
+            ? startupOrderDependencies(effectiveServices[name], selection.selected)
             : (effectiveServices[name].dependsOn?.restart ?? []);
         yield* useAttributes({
           name: `service ${name}`,

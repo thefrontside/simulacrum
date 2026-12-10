@@ -50,6 +50,61 @@ describe("shutdown", () => {
 });
 
 describe("dependency handling", () => {
+  it("waits for selected waitFor targets without changing service selection", async () => {
+    const started: string[] = [];
+    const graph = useServiceGraph({
+      worker: {
+        operation: resource<void>(function* (provide) {
+          started.push("worker");
+          yield* provide();
+        }),
+        dependsOn: { waitFor: ["api"] },
+      },
+      api: {
+        operation: resource<void>(function* (provide) {
+          yield* sleep(20);
+          started.push("api");
+          yield* provide();
+        }),
+      },
+    });
+
+    await run(function* () {
+      yield* graph();
+    });
+    assert.deepEqual(started.splice(0), ["api", "worker"]);
+
+    await run(function* () {
+      yield* graph(["worker"]);
+    });
+    assert.deepEqual(started.splice(0), ["worker"]);
+
+    await run(function* () {
+      yield* graph(undefined, { exclude: ["api"] });
+    });
+    assert.deepEqual(started, ["worker"]);
+  });
+
+  it("rejects active cycles involving waitFor edges", async () => {
+    const operation = resource<void>(function* (provide) {
+      yield* provide();
+    });
+    const graph = useServiceGraph({
+      worker: { operation, dependsOn: { waitFor: ["api"] } },
+      api: { operation, dependsOn: { startup: ["worker"] } },
+    });
+
+    await assert.rejects(async () => {
+      await run(function* () {
+        yield* graph();
+      });
+    }, /Cycle detected in services/);
+
+    await run(function* () {
+      yield* graph(["worker"]);
+    });
+  });
+
   it("starts services in dependency order", async () => {
     const startTimes = new Map<string, number>();
     try {
