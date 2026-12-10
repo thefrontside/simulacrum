@@ -22,8 +22,11 @@ export const openTransaction = (
 export const findTransaction = (
   store: ExtendedSimulationStore,
   id: string,
-): LoginTransaction | undefined =>
-  store.schema.transactions.selectById(store.store.getState(), { id });
+): LoginTransaction | undefined => {
+  let transaction = store.schema.transactions.selectById(store.store.getState(), { id });
+  // the table is a plain object, so a key such as "toString" finds an inherited property
+  return transaction?.id === id ? transaction : undefined;
+};
 
 // a caller driving the login endpoints directly, without /authorize, names its own transaction
 export const recordLogin = (store: ExtendedSimulationStore, id: string, username: string) => {
@@ -51,7 +54,9 @@ export const redeemCode = (
   store: ExtendedSimulationStore,
   code: string,
 ): AuthorizationCode | undefined => {
-  let grant = store.schema.authorizationCodes.selectById(store.store.getState(), { id: code });
+  let found = store.schema.authorizationCodes.selectById(store.store.getState(), { id: code });
+  // as for transactions, only an entry stored under this code
+  let grant = found?.code === code ? found : undefined;
   if (grant) {
     store.store.dispatch(
       store.actions.batchUpdater([store.schema.authorizationCodes.remove([code])]),

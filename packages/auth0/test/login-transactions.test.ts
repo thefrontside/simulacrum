@@ -94,6 +94,16 @@ describe("login transactions", () => {
     });
   });
 
+  it("refuses a code named after an object property", async () => {
+    let res = await token({ grant_type: "authorization_code", code: "toString" });
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({
+      error: "invalid_grant",
+      error_description: "Invalid authorization code",
+    });
+  });
+
   it("refuses a login without a state", async () => {
     let res = await fetch(`${auth0Url}/usernamepassword/login`, {
       method: "POST",
