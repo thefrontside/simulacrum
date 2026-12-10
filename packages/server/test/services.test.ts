@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert";
-import { resource, run, sleep, spawn, suspend } from "effection";
-import { useServiceGraph } from "../src/service-graph.ts";
+import { resource, run, sleep, spawn, suspend, until, withResolvers } from "effection";
+import { SimulacrumEndpoint, useServiceGraph } from "../src/service-graph.ts";
 import { waitFor } from "./utils.ts";
 import { useService } from "../src/service.ts";
 
@@ -50,6 +50,67 @@ describe("shutdown", () => {
 });
 
 describe("dependency handling", () => {
+  it("keeps startup and waitFor dependents waiting for a replacement to become ready", async () => {
+    const firstStart = withResolvers<number>();
+    const finishFirstStartup = withResolvers<void>();
+    const finishReplacementStartup = withResolvers<void>();
+    const started = new Set<string>();
+    let apiStarts = 0;
+    let graphReady = false;
+
+    const graph = useServiceGraph({
+      api: {
+        operation: resource<void>(function* (provide) {
+          if (++apiStarts === 1) {
+            firstStart.resolve(yield* SimulacrumEndpoint.expect());
+            yield* finishFirstStartup.operation;
+          } else {
+            yield* finishReplacementStartup.operation;
+          }
+          yield* provide();
+        }),
+      },
+      required: {
+        operation: resource<void>(function* (provide) {
+          started.add("required");
+          yield* provide();
+        }),
+        dependsOn: { startup: ["api"] },
+      },
+      ordered: {
+        operation: resource<void>(function* (provide) {
+          started.add("ordered");
+          yield* provide();
+        }),
+        dependsOn: { waitFor: ["api"] },
+      },
+    });
+
+    await run(function* () {
+      yield* spawn(function* () {
+        yield* graph();
+        graphReady = true;
+        yield* suspend();
+      });
+
+      const port = yield* firstStart.operation;
+      const response = yield* until(
+        fetch(`http://127.0.0.1:${port}/restart?service=api`, { method: "POST" }),
+      );
+      assert.equal(response.status, 202);
+      yield* until(response.json());
+      finishFirstStartup.resolve();
+
+      yield* waitFor(() => apiStarts === 2);
+      assert.equal(started.size, 0);
+      assert.equal(graphReady, false);
+
+      finishReplacementStartup.resolve();
+      yield* waitFor(() => graphReady);
+      assert.deepEqual(started, new Set(["required", "ordered"]));
+    });
+  });
+
   it("waits for selected waitFor targets without changing service selection", async () => {
     const started: string[] = [];
     const graph = useServiceGraph({

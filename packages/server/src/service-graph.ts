@@ -138,6 +138,7 @@ export function useServiceGraph<S extends ServiceMap>(
       }
 
       const status = new Map<string, ServiceStatus>();
+      const resolvedStartup = new Set<string>();
 
       let restartRequested = withResolvers<string | undefined>("wait for a restart request");
       function requestRestart(service?: string) {
@@ -219,8 +220,10 @@ export function useServiceGraph<S extends ServiceMap>(
         yield* logger.stdout(`restarting service ${service}`);
         controlPlane.setServiceInfo(service, { state: "stopping" });
         controlPlane.setServiceInfo(service, { requestedSignal: "SIGTERM" });
-        // refresh the startup resolver
-        task.startup = withResolvers<void>();
+        // Keep pending waiters attached until a startup completes.
+        if (resolvedStartup.delete(service)) {
+          task.startup = withResolvers<void>();
+        }
 
         // Let the operation clean up before clearing its control-plane record.
         task.running.resolve();
@@ -342,9 +345,12 @@ export function useServiceGraph<S extends ServiceMap>(
               }
             }
 
-            if (controlPlane.getServiceInfo(service)?.state !== "failed") {
+            if (task.state === "stopping") return;
+
+            if (task.state !== "failed") {
               controlPlane.setServiceInfo(service, { state: "ready" });
             }
+            resolvedStartup.add(service);
             task.startup.resolve();
             // wait until the watcher asks for this service to be restarted
             yield* task.running.operation;
