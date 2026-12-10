@@ -329,6 +329,44 @@ describe("OAuth clients without OIDC", () => {
     });
   });
 
+  it("identifies a client_secret_basic client by its form-encoded id", async () => {
+    let callback = await completeHostedLogin(authorizationUrl());
+    let res = await fetch(`${auth0Url}/oauth/token`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        // RFC 6749 §2.3.1: the id is form-encoded before Base64, so a space is "+"
+        authorization: `Basic ${Buffer.from("my+client%2B1:secret").toString("base64")}`,
+      },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code: callback.get("code") ?? "",
+        code_verifier: verifier,
+        redirect_uri: redirectUrl,
+      }),
+    });
+
+    expect(res.status).toBe(200);
+    let { access_token } = (await res.json()) as Record<string, string>;
+    expect(decodeJwt(access_token).azp).toBe("my client+1");
+  });
+
+  it("refuses a code challenge method it doesn't support", async () => {
+    let url = authorizationUrl();
+    url.searchParams.set("code_challenge_method", "S265");
+
+    let res = await fetch(url, { redirect: "manual" });
+
+    expect(res.status).toBe(302);
+    let location = new URL(res.headers.get("location")!);
+    expect(`${location.origin}${location.pathname}`).toBe(redirectUrl);
+    expect(Object.fromEntries(location.searchParams)).toMatchObject({
+      error: "invalid_request",
+      state: "state",
+      iss: `${auth0Url}/`,
+    });
+  });
+
   it("refuses to register a client without redirect URIs", async () => {
     let res = await fetch(`${auth0Url}/oidc/register`, {
       method: "POST",

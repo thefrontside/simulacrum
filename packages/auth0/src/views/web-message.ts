@@ -6,10 +6,12 @@ export const webMessage = ({
   code,
   redirect_uri,
   nonce,
-}: Pick<QueryParams, "state" | "code" | "redirect_uri" | "nonce">): string => {
+  iss,
+}: Pick<QueryParams, "state" | "code" | "redirect_uri" | "nonce"> & { iss: string }): string => {
   let data = jsesc(
     {
       redirect_uri,
+      iss,
     },
     { json: true, isScriptContext: true },
   );
@@ -31,7 +33,8 @@ export const webMessage = ({
             type: "authorization_response",
             response: {
               "code":"${code}",
-              "state":"${state}"}
+              "state":"${state}",
+              "iss":data.iss}
             };
             
             var mainWin = (window.opener) ? window.opener : window.parent;

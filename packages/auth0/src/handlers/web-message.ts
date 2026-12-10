@@ -1,4 +1,4 @@
-import type { RequestHandler } from "express";
+import type { Request, RequestHandler } from "express";
 import { assert } from "assert-ts";
 import { firstString } from "./utils.ts";
 import type { QueryParams } from "../types.ts";
@@ -6,7 +6,10 @@ import type { ExtendedSimulationStore } from "../store/index.ts";
 import { issueCode } from "../auth/login-transactions.ts";
 import { webMessage } from "../views/web-message.ts";
 
-export const createWebMessageHandler = (simulationStore: ExtendedSimulationStore): RequestHandler =>
+export const createWebMessageHandler = (
+  simulationStore: ExtendedSimulationStore,
+  serviceURL: (req: Request) => string,
+): RequestHandler =>
   function (req, res) {
     assert(!!req?.session, "no session");
 
@@ -24,7 +27,8 @@ export const createWebMessageHandler = (simulationStore: ExtendedSimulationStore
       authorizeQuery: req.query as Record<string, unknown>,
     });
 
-    let message = webMessage({ code, state, redirect_uri, nonce });
+    // RFC 9207, as on the query callback
+    let message = webMessage({ code, state, redirect_uri, nonce, iss: serviceURL(req) });
 
     res.status(200).send(Buffer.from(message));
   };

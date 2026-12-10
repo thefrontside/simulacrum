@@ -46,7 +46,8 @@ const basicAuthClientID = (req: Request): string | undefined => {
   let credentials = /^basic (\S+)$/i.exec(req.get("authorization") ?? "")?.[1];
   if (!credentials) return undefined;
   let [id] = Buffer.from(credentials, "base64").toString().split(":");
-  return id ? decodeURIComponent(id) : undefined;
+  // form-encoded before Base64 (RFC 6749 §2.3.1), so a "+" is a space
+  return id ? decodeURIComponent(id.replace(/\+/g, " ")) : undefined;
 };
 
 export const createAuth0Handlers = (
@@ -61,7 +62,7 @@ export const createAuth0Handlers = (
 
   let authorizeHandlers: Record<ResponseModes, RequestHandler> = {
     query: createLoginRedirectHandler(options, simulationStore),
-    web_message: createWebMessageHandler(simulationStore),
+    web_message: createWebMessageHandler(simulationStore, serviceURL),
   };
 
   let logger = createLogger(debug);
@@ -96,6 +97,28 @@ export const createAuth0Handlers = (
         ["query", "web_message"].includes(responseMode),
         `unknown response_mode ${responseMode}`,
       );
+
+      // RFC 7636 §4.4.1: a code challenge method the server doesn't support is an invalid_request
+      let challengeMethod = firstString(req.query.code_challenge_method);
+      if (
+        req.query.code_challenge &&
+        challengeMethod &&
+        !["S256", "plain"].includes(challengeMethod)
+      ) {
+        let error = {
+          error: "invalid_request",
+          error_description: `unsupported code_challenge_method ${challengeMethod}`,
+        };
+        let redirectUri = firstString(req.query.redirect_uri);
+        if (!redirectUri) {
+          res.status(400).json(error);
+          return;
+        }
+        let state = firstString(req.query.state);
+        let qs = stringify({ ...error, ...(state && { state }), iss: serviceURL(req) });
+        res.redirect(302, `${redirectUri}?${qs}`);
+        return;
+      }
 
       let handler = authorizeHandlers[responseMode];
 
