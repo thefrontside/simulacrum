@@ -55,10 +55,18 @@ export const defaultUser = auth0UserSchema.parse({
 export const auth0InitialStoreSchema = z.object({
   users: z.array(auth0UserSchema),
 });
-export type AuthSession = {
-  username?: string;
-  nonce: string;
+// a login on the hosted page, from /authorize to the callback
+export type LoginTransaction = {
+  id: string;
   authorizeQuery?: Record<string, unknown>;
+  username?: string;
+};
+// what an authorization code is exchanged for
+export type AuthorizationCode = {
+  code: string;
+  username: string;
+  nonce?: string | undefined;
+  authorizeQuery?: Record<string, unknown> | undefined;
 };
 export type PasswordTicket = {
   id: string;
@@ -70,7 +78,8 @@ export type PasswordTicket = {
   email?: string | undefined;
 };
 export type Auth0Store = z.output<typeof auth0InitialStoreSchema> & {
-  sessions: AuthSession[];
+  transactions: LoginTransaction[];
+  authorizationCodes: AuthorizationCode[];
   passwordTickets: PasswordTicket[];
 };
 export type Auth0InitialStore = z.input<typeof auth0InitialStoreSchema>;

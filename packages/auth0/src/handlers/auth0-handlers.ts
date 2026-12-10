@@ -4,13 +4,15 @@ import type { Auth0Configuration, QueryParams, ResponseModes } from "../types.ts
 import { createLoginRedirectHandler } from "./login-redirect.ts";
 import { createWebMessageHandler } from "./web-message.ts";
 import { loginView } from "../views/login.ts";
-import { AccessDeniedError, createTokens } from "./oauth-handlers.ts";
+import { AccessDeniedError, InvalidGrantError, createTokens } from "./oauth-handlers.ts";
 import { createActionsRunner } from "../actions/actions-runner.ts";
 import { assert } from "assert-ts";
 import { stringify } from "querystring";
 import { userNamePasswordForm } from "../views/username-password.ts";
 import { decodeJwt as decodeToken } from "jose";
-import { createPersonQuery, encodeCode } from "./utils.ts";
+import { createPersonQuery, firstString } from "./utils.ts";
+import { findTransaction, issueCode, recordLogin } from "../auth/login-transactions.ts";
+import { epochTime } from "../auth/date.ts";
 import { faker } from "@faker-js/faker";
 import { auth0UserSchema } from "../store/entities.ts";
 
@@ -22,11 +24,10 @@ export type Routes =
   | "/dbconnections/signup"
   | "/login/callback"
   | "/oauth/token"
+  | "/oidc/register"
   | "/v2/logout"
   | "/userinfo"
   | "/passwordless/start";
-
-export type AuthSession = { username: string; nonce: string };
 
 type LoggerArgs = Parameters<typeof console.dir>;
 
@@ -40,6 +41,15 @@ const createLogger = (debug: boolean) => ({
   },
 });
 
+// a client authenticating with client_secret_basic names itself in the Authorization header
+const basicAuthClientID = (req: Request): string | undefined => {
+  let credentials = /^basic (\S+)$/i.exec(req.get("authorization") ?? "")?.[1];
+  if (!credentials) return undefined;
+  let [id] = Buffer.from(credentials, "base64").toString().split(":");
+  // form-encoded before Base64 (RFC 6749 §2.3.1), so a "+" is a space
+  return id ? decodeURIComponent(id.replace(/\+/g, " ")) : undefined;
+};
+
 export const createAuth0Handlers = (
   simulationStore: ExtendedSimulationStore,
   serviceURL: (request: Request) => string,
@@ -51,8 +61,8 @@ export const createAuth0Handlers = (
   let personQuery = createPersonQuery(simulationStore);
 
   let authorizeHandlers: Record<ResponseModes, RequestHandler> = {
-    query: createLoginRedirectHandler(options),
-    web_message: createWebMessageHandler(),
+    query: createLoginRedirectHandler(options, simulationStore),
+    web_message: createWebMessageHandler(simulationStore, serviceURL),
   };
 
   let logger = createLogger(debug);
@@ -74,18 +84,6 @@ export const createAuth0Handlers = (
 
       assert(!!req.session, "no session");
 
-      // Auth0 shows an authorization code login's Actions the /authorize query, not /oauth/token's
-      let nonce = req.query.nonce;
-      if (typeof nonce === "string" && nonce) {
-        simulationStore.store.dispatch(
-          simulationStore.actions.batchUpdater([
-            simulationStore.schema.sessions.patch({
-              [nonce]: { nonce, authorizeQuery: req.query as Record<string, unknown> },
-            }),
-          ]),
-        );
-      }
-
       if (currentUser) {
         // the request is a silent login.
         // We fake an existing login by
@@ -99,6 +97,28 @@ export const createAuth0Handlers = (
         ["query", "web_message"].includes(responseMode),
         `unknown response_mode ${responseMode}`,
       );
+
+      // RFC 7636 §4.4.1: a code challenge method the server doesn't support is an invalid_request
+      let challengeMethod = firstString(req.query.code_challenge_method);
+      if (
+        req.query.code_challenge &&
+        challengeMethod &&
+        !["S256", "plain"].includes(challengeMethod)
+      ) {
+        let error = {
+          error: "invalid_request",
+          error_description: `unsupported code_challenge_method ${challengeMethod}`,
+        };
+        let redirectUri = firstString(req.query.redirect_uri);
+        if (!redirectUri) {
+          res.status(400).json(error);
+          return;
+        }
+        let state = firstString(req.query.state);
+        let qs = stringify({ ...error, ...(state && { state }), iss: serviceURL(req) });
+        res.redirect(302, `${redirectUri}?${qs}`);
+        return;
+      }
 
       let handler = authorizeHandlers[responseMode];
 
@@ -143,10 +163,20 @@ export const createAuth0Handlers = (
       logger.log({
         "/usernamepassword/login": { body: req.body, query: req.query },
       });
-      let { username, nonce, password } = req.body;
+      let { username, state, password } = req.body;
 
       assert(!!username, "no username in /usernamepassword/login");
-      assert(!!nonce, "no nonce in /usernamepassword/login");
+      if (!state) {
+        // as Auth0 answers a login without a valid state:
+        // https://github.com/auth0/auth0-spa-js/issues/350
+        res.status(403).json({
+          statusCode: 403,
+          description: "Invalid state",
+          name: "AnomalyDetected",
+          code: "access_denied",
+        });
+        return;
+      }
       assert(!!req.session, "no session");
 
       let user = personQuery(
@@ -177,14 +207,7 @@ export const createAuth0Handlers = (
       }
 
       req.session.username = username;
-
-      simulationStore.store.dispatch(
-        simulationStore.actions.batchUpdater([
-          simulationStore.schema.sessions.patch({
-            [nonce]: { username, nonce },
-          }),
-        ]),
-      );
+      recordLogin(simulationStore, state, username);
 
       res.status(200).send(userNamePasswordForm(req.body));
     },
@@ -248,17 +271,29 @@ export const createAuth0Handlers = (
         "/login/callback": { body: req.body, query: req.query, wctx },
       });
 
-      let { redirect_uri, nonce } = wctx;
+      let transaction = findTransaction(simulationStore, wctx.state);
+      let username = transaction?.username;
+      assert(!!username, "400::no login for this state");
 
-      const session = simulationStore.schema.sessions.selectById(simulationStore.store.getState(), {
-        id: nonce,
+      // A login opened by /authorize answers that request. A caller that drove the login
+      // endpoints directly gets the values it passed along
+      let authorizeQuery = transaction?.authorizeQuery;
+      let request = authorizeQuery ?? wctx;
+      let redirect_uri = firstString(request.redirect_uri);
+      let state = firstString(request.state);
+      let nonce = firstString(request.nonce);
+
+      let code = issueCode(simulationStore, { username, nonce, authorizeQuery });
+
+      let { state: _, nonce: __, ...rest } = wctx;
+      let qs = stringify({
+        ...rest,
+        code,
+        ...(state && { state }),
+        ...(nonce && { nonce }),
+        // RFC 9207: the issuer, so that a client can tell which server answered
+        iss: serviceURL(req),
       });
-
-      const { username } = session ?? {};
-
-      let encodedNonce = encodeCode(nonce, username);
-
-      let qs = stringify({ code: encodedNonce, ...wctx });
 
       let routerUrl = `${redirect_uri}?${qs}`;
 
@@ -270,8 +305,8 @@ export const createAuth0Handlers = (
       try {
         let iss = serviceURL(req);
 
-        let responseClientID: string = (req?.body?.client_id as string) ?? clientID;
-        let responseAudience: string = (req?.body?.audience as string) ?? audience;
+        let responseClientID: string =
+          firstString(req?.body?.client_id) ?? basicAuthClientID(req) ?? clientID;
 
         assert(!!responseClientID, "500::no clientID in options or request body");
 
@@ -280,7 +315,7 @@ export const createAuth0Handlers = (
           body: req.body,
           iss,
           clientID: responseClientID,
-          audience: responseAudience,
+          defaultAudience: audience,
           rulesDirectory,
           actionsRunner,
           request: {
@@ -301,10 +336,43 @@ export const createAuth0Handlers = (
       } catch (error) {
         if (error instanceof AccessDeniedError) {
           res.status(403).json({ error: "access_denied", error_description: error.message });
+        } else if (error instanceof InvalidGrantError) {
+          // Auth0 answers 403 here, not RFC 6749's 400:
+          // https://community.auth0.com/t/authorisation-code-flow-error-403/73029
+          res.status(403).json({ error: "invalid_grant", error_description: error.message });
         } else {
           next(error);
         }
       }
+    },
+
+    // RFC 7591 dynamic client registration, which Auth0 serves here. Every client ID is accepted
+    // at /authorize and /oauth/token, so the client isn't stored
+    ["/oidc/register"]: function (req, res) {
+      let metadata: Record<string, unknown> = req.body ?? {};
+      let redirectUris = metadata.redirect_uris;
+      if (
+        !Array.isArray(redirectUris) ||
+        redirectUris.length === 0 ||
+        !redirectUris.every((uri) => typeof uri === "string")
+      ) {
+        res.status(400).json({
+          error: "invalid_redirect_uri",
+          error_description: "redirect_uris must list at least one URI",
+        });
+        return;
+      }
+      let authMethod = firstString(metadata.token_endpoint_auth_method) ?? "client_secret_basic";
+      res.status(201).json({
+        ...metadata,
+        client_id: faker.string.alphanumeric(32),
+        client_id_issued_at: epochTime(),
+        token_endpoint_auth_method: authMethod,
+        ...(authMethod !== "none" && {
+          client_secret: faker.string.alphanumeric(64),
+          client_secret_expires_at: 0,
+        }),
+      });
     },
 
     ["/v2/logout"]: function (req, res) {

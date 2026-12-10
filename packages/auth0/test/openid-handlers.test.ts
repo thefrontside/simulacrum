@@ -34,13 +34,24 @@ describe("openid routes", () => {
 
       expect(res.ok).toBe(true);
 
-      expect(json).toEqual({
+      expect(json).toMatchObject({
         issuer: `${auth0Url}/`,
         authorization_endpoint: `${auth0Url}/authorize`,
         token_endpoint: `${auth0Url}/oauth/token`,
         userinfo_endpoint: `${auth0Url}/userinfo`,
         jwks_uri: `${auth0Url}/.well-known/jwks.json`,
+        registration_endpoint: `${auth0Url}/oidc/register`,
+        response_types_supported: ["code"],
+        code_challenge_methods_supported: ["S256", "plain"],
       });
+    });
+
+    it("serves the same metadata as an OAuth authorization server (RFC 8414)", async () => {
+      let oauth = await fetch(`${auth0Url}/.well-known/oauth-authorization-server`);
+      let openid = await fetch(`${auth0Url}/.well-known/openid-configuration`);
+
+      expect(oauth.ok).toBe(true);
+      expect(await oauth.json()).toEqual(await openid.json());
     });
   });
 });

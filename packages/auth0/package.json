@@ -75,6 +75,8 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/server": "2.4.0",
     "@simulacrum/server": "workspace:^",
     "@types/base64-url": "^2.2.2",
     "@types/cookie-session": "^2.0.49",

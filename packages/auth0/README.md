@@ -263,7 +263,7 @@ Actions run on every login and refresh token exchange through `/oauth/token`, af
 
 Metadata is never added to the tokens unless an action sets it as a claim. An error thrown by an action ends the flow, as `api.access.deny` does, and `/oauth/token` responds with that error. As in Auth0, the actions together have 20 seconds to finish, after which the flow ends with a `Script execution time exceeded` error. Actions run in the simulator's own process, so the limit ends a wait but not synchronous code: an action stuck in a loop that never yields blocks the simulator, as it would any Node process.
 
-Unlike Auth0, actions run when `/oauth/token` issues the tokens rather than during `/authorize`. So in the authorization code flow, a denied login fails at the code exchange rather than redirecting with an error. `event.request.query` is still the original `/authorize` query, as in Auth0, when `/authorize` has a `nonce` (as the Auth0 SDKs always send), so custom `ext-*` parameters reach the action, but the rest of `event.request` describes the `/oauth/token` request.
+Unlike Auth0, actions run when `/oauth/token` issues the tokens rather than during `/authorize`. So in the authorization code flow, a denied login fails at the code exchange rather than redirecting with an error. `event.request.query` is still the original `/authorize` query, as in Auth0, so custom `ext-*` parameters reach the action, but the rest of `event.request` describes the `/oauth/token` request.
 
 ### Rules
 
@@ -294,11 +294,21 @@ The following endpoints have been assigned handlers:
 - `/v2/logout`
 - `/.well-known/jwks.json`
 - `/.well-known/openid-configuration`
+- `/.well-known/oauth-authorization-server`
+- `/oidc/register`
 - `/lo/reset` (password-change ticket page)
+
+### Login flow
+
+As on Auth0's own login page, `/authorize` opens a login transaction and sends the login page its id as `state`, keeping the client's `state` and `nonce` with the authorization request. `/usernamepassword/login` records who logged in on that transaction, and `/login/callback` answers the authorization request with an opaque `code` and the client's own `state`. `/oauth/token` exchanges the code for the user, the client's `nonce` (if it sent one) and the `/authorize` query. A code can be exchanged only once, as in [Auth0](https://support.auth0.com/center/s/article/auth0-oauth-2-0-authorization-code-expiry-time-and-one-time-use-controls). A code that was already exchanged or that the simulator didn't issue gets `403` `invalid_grant` with `Invalid authorization code`, the response [reported for Auth0](https://community.auth0.com/t/authorisation-code-flow-error-403/73029) (RFC 6749 says `400`). A caller that drives `/usernamepassword/login` and `/login/callback` itself, without `/authorize`, can name any `state`, and the callback redirects to the `redirect_uri`, `state` and `nonce` it passes along. A login without a `state` gets the `403` `Invalid state` that [Auth0 sends](https://github.com/auth0/auth0-spa-js/issues/350).
 
 ### Signup
 
 `/authorize` passes `screen_hint` and `login_hint` on to `/login`, as Universal Login does. With `screen_hint=signup` the page is a signup form, and `login_hint` prefills the email on either form. The signup form posts to `/dbconnections/signup` (what auth0.js `signup()` calls), which adds an unverified `auth0|<id>` user to the store and then logs them in, so the [actions](#actions) see the new user on their first login. An email that is already taken gets Auth0's `400` `invalid_signup`, with a description that says why (Auth0's own is just "Invalid sign up"). Pre-user-registration actions are not run. With the `disableSignup` [option](#options), `/login` always renders the login form and `/dbconnections/signup` answers `400` `operation_not_allowed`.
+
+### OAuth clients (MCP)
+
+OAuth clients that don't use OIDC can sign in too, such as an [MCP](https://modelcontextprotocol.io/specification/draft/basic/authorization) client signing into an MCP server that trusts the simulator. They discover it through `/.well-known/oauth-authorization-server` (RFC 8414), whose metadata advertises PKCE (`S256` and `plain`), client ID metadata documents and dynamic client registration at `/oidc/register` (RFC 7591), as Auth0 does. Any client ID is accepted, a metadata document URL included, so the document isn't fetched and registered clients aren't stored. A `resource` (RFC 8707) sets the access token's `aud`, as `audience` does; the code exchange and refreshes keep the audience of the authorization request, and the token request can name another. When the authorization request carried a `code_challenge`, `/oauth/token` checks the `code_verifier`, and `/authorize` refuses a `code_challenge_method` other than `S256` or `plain` with `invalid_request` (RFC 7636 §4.4.1). A mismatch gets `invalid_grant` with Auth0's [`Failed to verify code verifier`](https://community.auth0.com/t/need-help-with-failed-to-verify-code-verifier/73369), and the code can't be tried again. Auth0 doesn't document the status for this, so it's `403`, as for an invalid code. The callback and a `web_message` response carry `iss` (RFC 9207), and access tokens carry `azp`. Redirect URIs and scopes are not checked.
 
 ### Management API
 

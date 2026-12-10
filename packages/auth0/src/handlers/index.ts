@@ -46,6 +46,11 @@ export const extendRouter =
       .get("/v2/logout", auth0["/v2/logout"])
       .get("/.well-known/jwks.json", openid["/.well-known/jwks.json"])
       .get("/.well-known/openid-configuration", openid["/.well-known/openid-configuration"])
+      .get(
+        "/.well-known/oauth-authorization-server",
+        openid["/.well-known/oauth-authorization-server"],
+      )
+      .post("/oidc/register", auth0["/oidc/register"])
       .get("/lo/reset", management["GET /lo/reset"])
       .post("/lo/reset", management["POST /lo/reset"])
       .use("/api/v2", management.authenticate)
