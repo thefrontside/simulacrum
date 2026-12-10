@@ -182,7 +182,7 @@ function generateString(schema: any, context: SamplingContext): string {
 
   if (typeof schema.pattern === "string") {
     try {
-      value = faker.helpers.fromRegExp(schema.pattern);
+      value = faker.helpers.fromRegExp(patternForFaker(schema.pattern));
     } catch {
       value = faker.string.alphanumeric({ length: Math.max(min, 1) });
     }
@@ -266,6 +266,20 @@ function propertyString(name: string): string | undefined {
   if (/(^|[_-])(url|uri|website)$/.test(name)) return faker.internet.url();
   if (/(^|[_-])(description|bio|summary|content)$/.test(name)) return faker.lorem.sentence();
   return undefined;
+}
+
+function patternForFaker(pattern: string): string {
+  // Faker expects explicit character ranges and treats anchors in strings as literals.
+  let inCharacterClass = false;
+  return pattern.replace(/\\[\s\S]|\[|\]|\^|\$/g, (token, offset: number) => {
+    if (token === "[") inCharacterClass = true;
+    if (token === "]") inCharacterClass = false;
+    if (token === "^" && offset === 0) return "";
+    if (token === "$" && offset === pattern.length - 1 && !inCharacterClass) return "";
+    const range = token === "\\d" ? "0-9" : token === "\\w" ? "A-Za-z0-9_" : undefined;
+    if (range === undefined) return token;
+    return inCharacterClass ? range : `[${range}]`;
+  });
 }
 
 function generateNumber(schema: any, integer: boolean): number {

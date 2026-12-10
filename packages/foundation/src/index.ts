@@ -42,6 +42,7 @@ export type {
   OpenApiSchemaType,
 } from "./openapi/static-types.ts";
 export type { OpenApiFormatValidator, OpenApiFormatValidators } from "./openapi/schema.ts";
+export type { ParsedRequestData } from "./openapi/index.ts";
 import { createSimulationStore } from "./store/index.ts";
 import type {
   SimulationStore,

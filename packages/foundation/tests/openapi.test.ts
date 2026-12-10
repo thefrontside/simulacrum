@@ -139,13 +139,14 @@ describe("OpenAPI request and schema support", () => {
   test("generates schema-constrained Faker mock responses while preserving examples", () => {
     const schema = {
       type: "object",
-      required: ["name", "email", "age", "role", "tags"],
+      required: ["name", "email", "age", "role", "tags", "code"],
       properties: {
         name: { type: "string", minLength: 3 },
         email: { type: "string", format: "email" },
         age: { type: "integer", minimum: 18, maximum: 99 },
         role: { type: "string", enum: ["admin", "member"] },
         tags: { type: "array", minItems: 2, maxItems: 2, items: { type: "string" } },
+        code: { type: "string", pattern: "^/tags/[A-Z\\d]{3}-\\d{4}$" },
       },
     };
     const operation: Operation = {
@@ -170,6 +171,7 @@ describe("OpenAPI request and schema support", () => {
       email: expect.stringMatching(/@/),
       role: expect.stringMatching(/^(admin|member)$/),
       tags: expect.arrayContaining([expect.any(String)]),
+      code: expect.stringMatching(/^\/tags\/[A-Z\d]{3}-\d{4}$/),
     });
     expect(generated.age).toBeGreaterThanOrEqual(18);
     expect(generated.age).toBeLessThanOrEqual(99);
