@@ -1,12 +1,13 @@
 import type { OpenApiDocument, Operation } from "./parser.ts";
 import { createOpenApiRefResolver } from "./parser.ts";
 import { defaultResponseStatus, selectResponse, selectResponseContent } from "./response.ts";
-import { sampleOpenApiSchema } from "./mock-sampler.ts";
+import { sampleOpenApiSchema, type MockSchemaOptions } from "./mock-sampler.ts";
 
 export function mockResponseForOperation(
   operation: Operation,
   document: OpenApiDocument,
   statusCode: number = defaultResponseStatus(operation),
+  options: MockSchemaOptions = {},
 ): { status: number; mock: unknown; contentType?: string } {
   const selectedResponse = selectResponse(operation, statusCode);
   const responseObj = selectedResponse?.response;
@@ -20,26 +21,33 @@ export function mockResponseForOperation(
     return { status: statusCode, mock: {} };
   }
 
-  if (mediaType.entry.example !== undefined) {
-    return { status: statusCode, mock: mediaType.entry.example, contentType: mediaType.mediaType };
+  const resolveRef = operation.resolveRef ?? createOpenApiRefResolver(document);
+  const examples = responseExamples(mediaType.entry, resolveRef);
+  if (mediaType.entry.schema === undefined) {
+    const example = examples.next();
+    return { status: statusCode, mock: example.done ? {} : example.value, contentType: mediaType.mediaType };
   }
 
-  if (mediaType.entry.examples) {
-    const resolveRef = operation.resolveRef ?? createOpenApiRefResolver(document);
-    for (const example of Object.values(mediaType.entry.examples)) {
-      const value = resolveExample(example, resolveRef);
-      if (value !== undefined) {
-        return { status: statusCode, mock: value, contentType: mediaType.mediaType };
-      }
-    }
-  }
-
-  if (mediaType.entry.schema !== undefined) {
-    const mock = sampleOpenApiSchema(mediaType.entry.schema, document);
+  try {
+    const mock = sampleOpenApiSchema(mediaType.entry.schema, resolveRef, examples, options);
     return { status: statusCode, mock, contentType: mediaType.mediaType };
+  } catch (error) {
+    const route = `${operation.method.toUpperCase()} ${operation.path}`;
+    const name = operation.operationId ? ` (${operation.operationId})` : "";
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`${route}${name} response ${statusCode}: ${detail}`, { cause: error });
   }
+}
 
-  return { status: statusCode, mock: {}, contentType: mediaType.mediaType };
+function* responseExamples(
+  media: Record<string, any>,
+  resolveRef: (ref: string) => unknown,
+): Generator<unknown, void, unknown> {
+  if (media.example !== undefined) yield media.example;
+  for (const example of Object.values(media.examples ?? {})) {
+    const value = resolveExample(example, resolveRef);
+    if (value !== undefined) yield value;
+  }
 }
 
 function resolveExample(example: unknown, resolveRef: (ref: string) => unknown): unknown {

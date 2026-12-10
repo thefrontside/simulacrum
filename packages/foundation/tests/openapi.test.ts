@@ -10,7 +10,7 @@ import {
   openApiSchemaToZod,
   parseOpenApiSpec,
 } from "../src/openapi/index.ts";
-import type { OpenApiHandlersFor, SimulationHandlers } from "../src/index.ts";
+import type { Document, OpenApiHandlersFor, ParsedRequestData, SimulationHandlers } from "../src/index.ts";
 import { createFoundationSimulationServer } from "../src/index.ts";
 import type { Operation } from "../src/openapi/parser.ts";
 
@@ -177,7 +177,7 @@ describe("OpenAPI request and schema support", () => {
     expect(generated.age).toBeLessThanOrEqual(99);
     expect(generated.tags).toHaveLength(2);
 
-    const example = { message: "documented example" };
+    const example = { ...generated, name: "Documented Example" };
     const withExample = mockResponseForOperation({
       ...operation,
       responses: {
@@ -221,6 +221,53 @@ describe("OpenAPI request and schema support", () => {
     )).toThrow(/Unable to generate a valid mock|Cannot generate an array/);
   });
 
+  test("reuses generated mocks across requests for the same operation", async () => {
+    const document: Document = {
+      openapi: "3.1.0",
+      info: { title: "Stable generated mocks", version: "1" },
+      paths: {
+        "/items/{id}": {
+          get: {
+            parameters: [{ in: "path", name: "id", required: true, schema: { type: "integer" } }],
+            responses: {
+              200: {
+                description: "Generated item",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["token", "createdAt"],
+                      properties: {
+                        token: { type: "string", format: "uuid" },
+                        createdAt: { type: "string", format: "date-time" },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+    const server = await createFoundationSimulationServer({
+      openapi: [{ document, handlers: () => ({}) }],
+    })().listen(0);
+    const get = async (pathname: string) => {
+      const response = await fetch(`http://localhost:${server.port}${pathname}`);
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    try {
+      const first = await get("/items/42");
+      expect(await get("/items/43")).toEqual(first);
+      expect(await get("/items/42")).toEqual(first);
+      expect(await get("/items/42/")).toEqual(first);
+    } finally {
+      await server.ensureClose();
+    }
+  });
+
   test("generates names and descriptions with pattern and length constraints", () => {
     const document = { openapi: "3.1.0", info: { title: "test", version: "1" }, paths: {} } as const;
     const patterns = {
@@ -260,14 +307,18 @@ describe("OpenAPI request and schema support", () => {
     });
   });
 
-  test("falls back to a referenced schema example when generation fails", () => {
+  test("skips invalid media-type and referenced schema examples", () => {
     const document = {
       openapi: "3.1.0",
       info: { title: "test", version: "1" },
       paths: {},
       components: {
         schemas: {
-          Group: { type: "string", pattern: "^name$", minLength: 10, examples: ["documented group"] },
+          Group: {
+            type: "string",
+            pattern: "^group-",
+            examples: ["broken", "group-documented"],
+          },
         },
       },
     } as const;
@@ -279,12 +330,105 @@ describe("OpenAPI request and schema support", () => {
       responses: {
         200: {
           description: "Generated values",
-          content: { "application/json": { schema: { $ref: "#/components/schemas/Group" } } },
+          content: { "application/json": {
+            example: "also broken",
+            schema: { $ref: "#/components/schemas/Group" },
+          } },
         },
       },
     };
 
-    expect(mockResponseForOperation(operation, document).mock).toBe("documented group");
+    expect(mockResponseForOperation(operation, document).mock).toBe("group-documented");
+  });
+
+  test("finds valid union choices and generates nullable UUIDs that also match a pattern", () => {
+    const overlappingValues = Array.from({ length: 100 }, (_, index) => `shared-${index}`);
+    const document = { openapi: "3.1.0", info: { title: "Mock choices", version: "1" }, paths: {} } as const;
+    const schema = {
+      type: "object",
+      required: ["status", "apply_run_id", "legacy_run_id", "kind"],
+      properties: {
+        status: { oneOf: [{ enum: [...overlappingValues, "ready"] }, { enum: overlappingValues }] },
+        apply_run_id: { type: ["string", "null"], format: "uuid", pattern: "^[0-9a-f-]+$" },
+        legacy_run_id: { type: "string", nullable: true, format: "uuid", pattern: "^pending$" },
+        kind: { type: "string", anyOf: [{ type: "integer" }, { const: "planned" }] },
+      },
+    };
+    const operation: Operation = {
+      operationId: "apply",
+      method: "get",
+      path: "/apply",
+      parameters: [],
+      responses: {
+        200: { description: "Generated values", content: { "application/json": { schema } } },
+      },
+    };
+
+    const { mock } = mockResponseForOperation(operation, document);
+    expect(mock).toMatchObject({
+      status: "ready",
+      apply_run_id: expect.stringMatching(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/),
+      legacy_run_id: null,
+      kind: "planned",
+    });
+    expect(openApiSchemaToZod(schema).safeParse(mock).success).toBe(true);
+  });
+
+  test("caches mock validation on first use and reports invalid responses", async () => {
+    const validateGroup = vi.fn((value: string) => value === "group-example");
+    const document: Document = {
+      openapi: "3.1.0",
+      info: { title: "Mock examples", version: "1" },
+      paths: {
+        "/groups": {
+          get: {
+            operationId: "listGroups",
+            responses: { 200: {
+              description: "Group",
+              content: { "application/json": {
+                examples: { bad: { value: "bad" } },
+                schema: { type: "string", format: "group", examples: ["bad-schema-example", "group-example"] },
+              } },
+            } },
+          },
+        },
+        "/broken": {
+          get: {
+            operationId: "getBrokenGroup",
+            responses: { 200: {
+              description: "Broken group",
+              content: { "application/json": { schema: {
+                type: "object",
+                required: ["group"],
+                properties: { group: { type: "string", pattern: "^short$", minLength: 10 } },
+                example: { group: "bad" },
+              } } },
+            } },
+          },
+        },
+      },
+    };
+    const server = await createFoundationSimulationServer({
+      openapi: [{ document, handlers: () => ({}), additionalOptions: { formatValidators: { group: validateGroup } } }],
+    })().listen(0);
+    const get = (path: string) => fetch(`http://localhost:${server.port}${path}`);
+
+    try {
+      expect(validateGroup).not.toHaveBeenCalled();
+      expect(await (await get("/groups")).json()).toBe("group-example");
+      expect(await (await get("/groups")).json()).toBe("group-example");
+      expect(validateGroup.mock.calls).toEqual([["bad"], ["bad-schema-example"], ["group-example"]]);
+
+      const broken = await get("/broken");
+      expect(broken.status).toBe(500);
+      const error = await broken.json();
+      expect(error).toMatchObject({
+        error: expect.stringMatching(/GET \/broken \(getBrokenGroup\) response 200:.*group:/),
+      });
+      expect(await (await get("/broken")).json()).toEqual(error);
+    } finally {
+      await server.ensureClose();
+    }
   });
 
   test("generates mocks from references and composed schemas", () => {
@@ -614,12 +758,81 @@ describe("OpenAPI request and schema support", () => {
       type: "object",
       required: ["id", "password"],
       properties: {
-        id: { type: "integer" },
+        id: { type: "integer", readOnly: true },
         password: { type: "string", writeOnly: true },
       },
     }, { mode: "response" });
     expect(response.safeParse({ id: 1 }).success).toBe(true);
     expect(response.safeParse({}).success).toBe(false);
+  });
+
+  test("applies the per-spec read-only policy to nested request fields", async () => {
+    const document: Document = {
+      openapi: "3.1.0",
+      info: { title: "Read-only properties", version: "1" },
+      components: { schemas: { Id: { type: "integer", readOnly: true } } },
+      paths: {
+        "/items": {
+          post: {
+            operationId: "create",
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      additionalProperties: false,
+                      required: ["id", "name"],
+                      properties: {
+                        id: { allOf: [{ $ref: "#/components/schemas/Id" }] },
+                        name: { type: "string" },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            responses: { 200: { description: "OK" } },
+          },
+        },
+      },
+    };
+    const handlers = () => ({
+      create: (parsed: ParsedRequestData) => ({ status: 200, json: parsed.body }),
+    });
+    const server = await createFoundationSimulationServer({
+      openapi: [
+        { document, handlers, apiRoot: "/default" },
+        { document, handlers, apiRoot: "/ignore", additionalOptions: { readOnlyInRequests: "ignore" } },
+        { document, handlers, apiRoot: "/reject", additionalOptions: { readOnlyInRequests: "reject" } },
+      ],
+    })().listen(0);
+    const post = (mode: string, body: unknown) => fetch(`http://localhost:${server.port}/${mode}/items`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+    try {
+      const body = [{ name: "item", id: "unvalidated" }];
+      for (const mode of ["default", "ignore"]) {
+        const response = await post(mode, body);
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual(body);
+      }
+
+      const rejected = await post("reject", [{ name: "item", id: 42 }]);
+      expect(rejected.status).toBe(400);
+      expect(await rejected.json()).toMatchObject({
+        err: [{ path: ["body", 0, "id"], message: "Read-only property 'id' is not allowed in requests" }],
+      });
+      expect((await post("reject", [{ name: "item" }])).status).toBe(200);
+      expect((await post("ignore", [{ name: "item", unknown: true }])).status).toBe(400);
+    } finally {
+      await server.ensureClose();
+    }
   });
 
   test("coerces numeric and boolean enum values for request parameters", () => {

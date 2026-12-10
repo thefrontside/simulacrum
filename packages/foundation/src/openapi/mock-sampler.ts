@@ -1,11 +1,16 @@
-import { faker } from "@faker-js/faker";
+import { Faker, base, en } from "@faker-js/faker";
 import RandExp from "randexp";
-import { createOpenApiRefResolver, type OpenApiDocument } from "./parser.ts";
-import { openApiSchemaToZod } from "./schema.ts";
+import { createOpenApiSchemaConverter, type SchemaOptions } from "./schema.ts";
 
 const skipSample = Symbol("skip sample");
+const faker = new Faker({ locale: [en, base] });
+faker.setDefaultRefDate("2025-01-01T00:00:00.000Z");
+
+export type MockSchemaOptions = Pick<SchemaOptions, "formatValidators" | "strictSchemas">;
 
 interface SamplingContext {
+  convert: ReturnType<typeof createOpenApiSchemaConverter>;
+  hints: WeakMap<object, Map<string | undefined, unknown>>;
   resolveRef: (ref: string, baseUri?: string) => unknown;
   depth: number;
   baseUri?: string | undefined;
@@ -14,32 +19,36 @@ interface SamplingContext {
   propertyName?: string;
 }
 
-export function sampleOpenApiSchema(schema: unknown, document: OpenApiDocument): unknown {
-  const resolveRef = createOpenApiRefResolver(document);
-  try {
-    return sampleValidatedSchema(schema, resolveRef);
-  } catch (error) {
-    const example = findSchemaExample(schema, resolveRef);
-    if (example !== undefined) return example;
-    throw error;
-  }
-}
-
-function sampleValidatedSchema(
+export function sampleOpenApiSchema(
   schema: unknown,
   resolveRef: SamplingContext["resolveRef"],
+  responseExamples: Iterable<unknown>,
+  options: MockSchemaOptions,
 ): unknown {
-  const validator = openApiSchemaToZod(schema, { resolveRef, mode: "response" });
-  let candidate: unknown = {};
-  let lastError: string | undefined;
+  const convert = createOpenApiSchemaConverter({ ...options, resolveRef, mode: "response" });
+  const validator = convert(schema);
+  for (const example of responseExamples) {
+    if (validator.safeParse(example).success) return example;
+  }
 
+  // Use the same starting point for every sample regardless of request order.
+  faker.seed(0);
+  const context = {
+    convert,
+    hints: new WeakMap<object, Map<string | undefined, unknown>>(),
+    resolveRef,
+    depth: 0,
+    refs: new Set<string>(),
+    useExamplesAndDefaults: true,
+  };
+  if (schema && typeof schema === "object") {
+    const hint = validatedHint(schema, context);
+    if (hint !== undefined) return hint;
+  }
+
+  let lastError: string | undefined;
   for (let attempt = 0; attempt < 8; attempt += 1) {
-    candidate = generate(schema, {
-      resolveRef,
-      depth: 0,
-      refs: new Set(),
-      useExamplesAndDefaults: attempt === 0,
-    });
+    const candidate = generate(schema, { ...context, useExamplesAndDefaults: attempt === 0 }, false);
     const parsed = validator.safeParse(candidate);
     if (parsed.success) return parsed.data;
     lastError = parsed.error.issues
@@ -52,35 +61,54 @@ function sampleValidatedSchema(
   );
 }
 
-function findSchemaExample(
+function* referencedSchemas(
   schema: unknown,
   resolveRef: SamplingContext["resolveRef"],
-): unknown {
+  baseUri?: string,
+): Iterable<Record<string, any>> {
   const seen = new Set<object>();
-  let baseUri: string | undefined;
   while (schema && typeof schema === "object" && !seen.has(schema)) {
     seen.add(schema);
-    const current = schema as Record<string, unknown>;
-    if (Array.isArray(current.examples) && current.examples[0] !== undefined) {
-      return current.examples[0];
-    }
-    if (current.example !== undefined) return current.example;
+    const current = schema as Record<string, any>;
+    yield current;
 
     const ref = current.$ref ?? current.$dynamicRef;
     if (typeof ref !== "string") break;
     baseUri = resolveBaseUri(current.$id, baseUri);
     schema = resolveRef(ref, baseUri);
   }
-  return undefined;
 }
 
-function generate(schema: any, context: SamplingContext): unknown {
+function validatedHint(schema: Record<string, any>, context: SamplingContext): unknown {
+  const { baseUri, convert, hints, resolveRef } = context;
+  const byBaseUri = hints.get(schema) ?? new Map<string | undefined, unknown>();
+  if (byBaseUri.has(baseUri)) return byBaseUri.get(baseUri);
+
+  let validHint: unknown;
+  for (const source of referencedSchemas(schema, resolveRef, baseUri)) {
+    const examples = Array.isArray(source.examples) ? source.examples : [];
+    validHint = [...examples, source.example, source.default].find(
+      (candidate) => candidate !== undefined && convert(schema, baseUri).safeParse(candidate).success,
+    );
+    if (validHint !== undefined) break;
+  }
+  byBaseUri.set(baseUri, validHint);
+  hints.set(schema, byBaseUri);
+  return validHint;
+}
+
+function generate(schema: any, context: SamplingContext, checkHints = true): unknown {
   if (schema === false) return null;
   if (schema === true || !schema || typeof schema !== "object") return {};
   if (context.depth > 12) return fallbackForType(inferType(schema));
 
   const baseUri = resolveBaseUri(schema.$id, context.baseUri);
   const scoped = { ...context, depth: context.depth + 1, baseUri };
+
+  if (checkHints && context.useExamplesAndDefaults) {
+    const hint = validatedHint(schema, context);
+    if (hint !== undefined) return hint;
+  }
 
   if (typeof schema.$ref === "string" || typeof schema.$dynamicRef === "string") {
     const ref = schema.$ref ?? schema.$dynamicRef;
@@ -93,19 +121,18 @@ function generate(schema: any, context: SamplingContext): unknown {
     return generate(mergeSchemas(target, siblings), {
       ...scoped,
       refs: new Set([...scoped.refs, ref]),
-    });
+    }, false);
   }
 
+  if (schema.nullable === true) return generateUnion(schema, "nullable", context, scoped);
   if (schema.const !== undefined) return schema.const;
-  if (context.useExamplesAndDefaults) {
-    if (Array.isArray(schema.examples) && schema.examples.length > 0) {
-      return faker.helpers.arrayElement(schema.examples);
-    }
-    if (schema.example !== undefined) return schema.example;
-    if (schema.default !== undefined) return schema.default;
-  }
   if (Array.isArray(schema.enum) && schema.enum.length > 0) {
-    return faker.helpers.arrayElement(schema.enum);
+    const validator = context.convert(schema, context.baseUri);
+    const values = faker.helpers.shuffle(schema.enum);
+    for (const value of values) {
+      if (validator.safeParse(value).success) return value;
+    }
+    return values[0];
   }
 
   if (Array.isArray(schema.allOf)) {
@@ -113,22 +140,10 @@ function generate(schema: any, context: SamplingContext): unknown {
     delete composed.allOf;
     return generate(composed, scoped);
   }
-  if (Array.isArray(schema.oneOf) && schema.oneOf.length > 0) {
-    const siblings = { ...schema };
-    delete siblings.oneOf;
-    return generate(mergeSchemas(siblings, faker.helpers.arrayElement(schema.oneOf)), scoped);
-  }
-  if (Array.isArray(schema.anyOf) && schema.anyOf.length > 0) {
-    const siblings = { ...schema };
-    delete siblings.anyOf;
-    return generate(mergeSchemas(siblings, faker.helpers.arrayElement(schema.anyOf)), scoped);
-  }
-
-  if (Array.isArray(schema.type)) {
-    const nonNullTypes = schema.type.filter((type: unknown) => type !== "null");
-    if (nonNullTypes.length === 0) return null;
-    if (schema.type.includes("null") && faker.number.int({ min: 0, max: 9 }) === 0) return null;
-    return generate({ ...schema, type: faker.helpers.arrayElement(nonNullTypes) }, scoped);
+  for (const keyword of ["oneOf", "anyOf", "type"] as const) {
+    if (Array.isArray(schema[keyword]) && schema[keyword].length > 0) {
+      return generateUnion(schema, keyword, context, scoped);
+    }
   }
 
   switch (inferType(schema)) {
@@ -137,7 +152,7 @@ function generate(schema: any, context: SamplingContext): unknown {
     case "array":
       return generateArray(schema, scoped);
     case "string":
-      return generateString(schema, scoped);
+      return generateString(schema, context);
     case "integer":
       return generateNumber(schema, true);
     case "number":
@@ -149,6 +164,54 @@ function generate(schema: any, context: SamplingContext): unknown {
     default:
       return {};
   }
+}
+
+function generateUnion(
+  schema: Record<string, any>,
+  keyword: "oneOf" | "anyOf" | "type" | "nullable",
+  context: SamplingContext,
+  scoped: SamplingContext,
+): unknown {
+  const siblings = { ...schema };
+  delete siblings[keyword];
+  delete siblings.$id;
+  const branches: unknown[] = keyword === "nullable"
+    ? [{}]
+    : keyword === "type"
+      ? schema.type.map((type: unknown) => ({ type }))
+      : schema[keyword];
+  const validator = context.convert(schema, context.baseUri);
+  const tried = new Set<unknown>();
+  let lastCandidate = fallbackForType(inferType(schema));
+
+  for (const branch of branches) {
+    if (branch === false) continue;
+    let finite = false;
+    for (const source of referencedSchemas(branch, scoped.resolveRef, scoped.baseUri)) {
+      const values = source.const !== undefined ? [source.const] : source.enum;
+      if (Array.isArray(values)) {
+        finite = true;
+        for (const value of values) {
+          if (value === null || tried.has(value)) continue;
+          tried.add(value);
+          lastCandidate = value;
+          if (validator.safeParse(value).success) return value;
+        }
+      }
+    }
+    if (finite) continue;
+
+    try {
+      const value = generate(mergeSchemas(siblings, branch), scoped);
+      if (value === null || value === skipSample) continue;
+      lastCandidate = value;
+      if (validator.safeParse(value).success) return value;
+    } catch {
+      // An unsupported branch can still have a usable sibling.
+    }
+  }
+
+  return validator.safeParse(null).success ? null : lastCandidate;
 }
 
 function generateObject(schema: any, context: SamplingContext): Record<string, unknown> {
@@ -214,6 +277,19 @@ function generateArray(schema: any, context: SamplingContext): unknown[] {
 function generateString(schema: any, context: SamplingContext): string {
   const min = Math.max(0, Number(schema.minLength) || 0);
   const max = Number.isFinite(schema.maxLength) ? Math.max(0, schema.maxLength) : 256;
+
+  if (schema.format === "uuid") {
+    const validator = context.convert(schema, context.baseUri);
+    const accepts = (value: string) => validator.safeParse(value).success;
+    const uuid = faker.string.uuid();
+    if (accepts(uuid)) return uuid;
+    const urn = `urn:uuid:${uuid}`;
+    if (accepts(urn)) return urn;
+    return typeof schema.pattern === "string"
+      ? generatePatternString(schema.pattern, min, max, accepts)
+      : uuid;
+  }
+
   if (typeof schema.pattern === "string") return generatePatternString(schema.pattern, min, max);
 
   const format = schema.format;
@@ -236,9 +312,6 @@ function generateString(schema: any, context: SamplingContext): string {
       break;
     case "iso-time":
       value = faker.date.recent().toISOString().slice(11, 19);
-      break;
-    case "uuid":
-      value = faker.string.uuid();
       break;
     case "hostname":
       value = faker.internet.domainName();
@@ -286,7 +359,12 @@ function generateString(schema: any, context: SamplingContext): string {
   return fitStringLength(value, min, max);
 }
 
-function generatePatternString(source: string, min: number, max: number): string {
+function generatePatternString(
+  source: string,
+  min: number,
+  max: number,
+  accepts?: (value: string) => boolean,
+): string {
   const pattern = new RegExp(source);
   let value = faker.string.alphanumeric({ length: Math.max(min, 1) });
   try {
@@ -295,7 +373,7 @@ function generatePatternString(source: string, min: number, max: number): string
     generator.randInt = (min, max) => faker.number.int({ min, max });
     for (let attempt = 0; attempt < 8; attempt += 1) {
       value = fitStringLength(generator.gen(), min, max);
-      if (pattern.test(value)) return value;
+      if (pattern.test(value) && (!accepts || accepts(value))) return value;
     }
   } catch {
     // The response validator still checks the candidate against the original pattern.
