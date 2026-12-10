@@ -221,6 +221,72 @@ describe("OpenAPI request and schema support", () => {
     )).toThrow(/Unable to generate a valid mock|Cannot generate an array/);
   });
 
+  test("generates names and descriptions with pattern and length constraints", () => {
+    const document = { openapi: "3.1.0", info: { title: "test", version: "1" }, paths: {} } as const;
+    const patterns = {
+      stackKey: /^(?!.*--)[a-z](?:[a-z0-9-]*[a-z0-9])?$/,
+      groupName: /^(?:app|ggit-|psql|.)[a-z]*$|^.*-owner$/,
+      kafkaNamespace: /^[a-zA-Z0-9. \s-]+$/,
+      serviceAccount: /^svc-.+@c3\.zone$/,
+    };
+    const properties = {
+      ...Object.fromEntries(Object.entries(patterns).map(([name, pattern]) => [
+        name, { type: "string", pattern: pattern.source },
+      ])),
+      description: { type: "string", minLength: 10, example: "short", default: "short" },
+    };
+    const operation: Operation = {
+      operationId: undefined,
+      method: "get",
+      path: "/",
+      parameters: [],
+      responses: {
+        200: {
+          description: "Generated values",
+          content: { "application/json": {
+            schema: { type: "object", properties, required: Object.keys(properties) },
+          } },
+        },
+      },
+    };
+
+    const { mock } = mockResponseForOperation(operation, document);
+    expect(mock).toMatchObject({
+      stackKey: expect.stringMatching(patterns.stackKey),
+      groupName: expect.stringMatching(patterns.groupName),
+      kafkaNamespace: expect.stringMatching(patterns.kafkaNamespace),
+      serviceAccount: expect.stringMatching(patterns.serviceAccount),
+      description: expect.stringMatching(/^.{10,}$/),
+    });
+  });
+
+  test("falls back to a referenced schema example when generation fails", () => {
+    const document = {
+      openapi: "3.1.0",
+      info: { title: "test", version: "1" },
+      paths: {},
+      components: {
+        schemas: {
+          Group: { type: "string", pattern: "^name$", minLength: 10, examples: ["documented group"] },
+        },
+      },
+    } as const;
+    const operation: Operation = {
+      operationId: undefined,
+      method: "get",
+      path: "/",
+      parameters: [],
+      responses: {
+        200: {
+          description: "Generated values",
+          content: { "application/json": { schema: { $ref: "#/components/schemas/Group" } } },
+        },
+      },
+    };
+
+    expect(mockResponseForOperation(operation, document).mock).toBe("documented group");
+  });
+
   test("generates mocks from references and composed schemas", () => {
     const document = {
       openapi: "3.1.0",

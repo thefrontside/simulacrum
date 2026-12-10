@@ -1,30 +1,44 @@
 import { faker } from "@faker-js/faker";
+import RandExp from "randexp";
 import { createOpenApiRefResolver, type OpenApiDocument } from "./parser.ts";
 import { openApiSchemaToZod } from "./schema.ts";
 
 const skipSample = Symbol("skip sample");
 
 interface SamplingContext {
-  document: OpenApiDocument;
   resolveRef: (ref: string, baseUri?: string) => unknown;
   depth: number;
   baseUri?: string | undefined;
   refs: Set<string>;
+  useExamplesAndDefaults: boolean;
   propertyName?: string;
 }
 
 export function sampleOpenApiSchema(schema: unknown, document: OpenApiDocument): unknown {
   const resolveRef = createOpenApiRefResolver(document);
-  const validator = openApiSchemaToZod(schema, { resolveRef });
+  try {
+    return sampleValidatedSchema(schema, resolveRef);
+  } catch (error) {
+    const example = findSchemaExample(schema, resolveRef);
+    if (example !== undefined) return example;
+    throw error;
+  }
+}
+
+function sampleValidatedSchema(
+  schema: unknown,
+  resolveRef: SamplingContext["resolveRef"],
+): unknown {
+  const validator = openApiSchemaToZod(schema, { resolveRef, mode: "response" });
   let candidate: unknown = {};
   let lastError: string | undefined;
 
   for (let attempt = 0; attempt < 8; attempt += 1) {
     candidate = generate(schema, {
-      document,
       resolveRef,
       depth: 0,
       refs: new Set(),
+      useExamplesAndDefaults: attempt === 0,
     });
     const parsed = validator.safeParse(candidate);
     if (parsed.success) return parsed.data;
@@ -36,6 +50,28 @@ export function sampleOpenApiSchema(schema: unknown, document: OpenApiDocument):
   throw new Error(
     `Unable to generate a valid mock after 8 attempts${lastError ? `: ${lastError}` : ""}`,
   );
+}
+
+function findSchemaExample(
+  schema: unknown,
+  resolveRef: SamplingContext["resolveRef"],
+): unknown {
+  const seen = new Set<object>();
+  let baseUri: string | undefined;
+  while (schema && typeof schema === "object" && !seen.has(schema)) {
+    seen.add(schema);
+    const current = schema as Record<string, unknown>;
+    if (Array.isArray(current.examples) && current.examples[0] !== undefined) {
+      return current.examples[0];
+    }
+    if (current.example !== undefined) return current.example;
+
+    const ref = current.$ref ?? current.$dynamicRef;
+    if (typeof ref !== "string") break;
+    baseUri = resolveBaseUri(current.$id, baseUri);
+    schema = resolveRef(ref, baseUri);
+  }
+  return undefined;
 }
 
 function generate(schema: any, context: SamplingContext): unknown {
@@ -61,11 +97,13 @@ function generate(schema: any, context: SamplingContext): unknown {
   }
 
   if (schema.const !== undefined) return schema.const;
-  if (Array.isArray(schema.examples) && schema.examples.length > 0) {
-    return faker.helpers.arrayElement(schema.examples);
+  if (context.useExamplesAndDefaults) {
+    if (Array.isArray(schema.examples) && schema.examples.length > 0) {
+      return faker.helpers.arrayElement(schema.examples);
+    }
+    if (schema.example !== undefined) return schema.example;
+    if (schema.default !== undefined) return schema.default;
   }
-  if (schema.example !== undefined) return schema.example;
-  if (schema.default !== undefined) return schema.default;
   if (Array.isArray(schema.enum) && schema.enum.length > 0) {
     return faker.helpers.arrayElement(schema.enum);
   }
@@ -176,82 +214,96 @@ function generateArray(schema: any, context: SamplingContext): unknown[] {
 function generateString(schema: any, context: SamplingContext): string {
   const min = Math.max(0, Number(schema.minLength) || 0);
   const max = Number.isFinite(schema.maxLength) ? Math.max(0, schema.maxLength) : 256;
+  if (typeof schema.pattern === "string") return generatePatternString(schema.pattern, min, max);
+
   const format = schema.format;
   const propertyName = (context.propertyName ?? "").toLowerCase();
   let value: string;
-
-  if (typeof schema.pattern === "string") {
-    try {
-      value = faker.helpers.fromRegExp(patternForFaker(schema.pattern));
-    } catch {
-      value = faker.string.alphanumeric({ length: Math.max(min, 1) });
-    }
-  } else {
-    switch (format) {
-      case "email":
-      case "idn-email":
-        value = faker.internet.email();
-        break;
-      case "date":
-        value = faker.date.recent().toISOString().slice(0, 10);
-        break;
-      case "date-time":
-      case "iso-date-time":
-        value = faker.date.recent().toISOString();
-        break;
-      case "time":
-        value = faker.date.recent().toISOString().slice(11);
-        break;
-      case "iso-time":
-        value = faker.date.recent().toISOString().slice(11, 19);
-        break;
-      case "uuid":
-        value = faker.string.uuid();
-        break;
-      case "hostname":
-        value = faker.internet.domainName();
-        break;
-      case "idn-hostname":
-        value = faker.internet.domainName();
-        break;
-      case "uri":
-      case "url":
-      case "iri":
-        value = faker.internet.url();
-        break;
-      case "uri-reference":
-      case "iri-reference":
-        value = `/${faker.word.words(2).replaceAll(" ", "/")}`;
-        break;
-      case "uri-template":
-        value = `https://example.com/{${faker.word.sample()}}`;
-        break;
-      case "ipv4":
-        value = faker.internet.ipv4();
-        break;
-      case "ipv6":
-        value = faker.internet.ipv6();
-        break;
-      case "json-pointer":
-        value = `/${faker.word.sample()}/${faker.word.sample()}`;
-        break;
-      case "relative-json-pointer":
-        value = `1/${faker.word.sample()}`;
-        break;
-      case "duration":
-        value = `PT${faker.number.int({ min: 1, max: 23 })}H`;
-        break;
-      case "byte":
-        value = Buffer.from(faker.string.alphanumeric(12)).toString("base64");
-        break;
-      case "password":
-        value = faker.internet.password({ length: Math.max(8, min) });
-        break;
-      default:
-        value = propertyString(propertyName) ?? faker.lorem.words({ min: 1, max: 4 });
-    }
+  switch (format) {
+    case "email":
+    case "idn-email":
+      value = faker.internet.email();
+      break;
+    case "date":
+      value = faker.date.recent().toISOString().slice(0, 10);
+      break;
+    case "date-time":
+    case "iso-date-time":
+      value = faker.date.recent().toISOString();
+      break;
+    case "time":
+      value = faker.date.recent().toISOString().slice(11);
+      break;
+    case "iso-time":
+      value = faker.date.recent().toISOString().slice(11, 19);
+      break;
+    case "uuid":
+      value = faker.string.uuid();
+      break;
+    case "hostname":
+      value = faker.internet.domainName();
+      break;
+    case "idn-hostname":
+      value = faker.internet.domainName();
+      break;
+    case "uri":
+    case "url":
+    case "iri":
+      value = faker.internet.url();
+      break;
+    case "uri-reference":
+    case "iri-reference":
+      value = `/${faker.word.words(2).replaceAll(" ", "/")}`;
+      break;
+    case "uri-template":
+      value = `https://example.com/{${faker.word.sample()}}`;
+      break;
+    case "ipv4":
+      value = faker.internet.ipv4();
+      break;
+    case "ipv6":
+      value = faker.internet.ipv6();
+      break;
+    case "json-pointer":
+      value = `/${faker.word.sample()}/${faker.word.sample()}`;
+      break;
+    case "relative-json-pointer":
+      value = `1/${faker.word.sample()}`;
+      break;
+    case "duration":
+      value = `PT${faker.number.int({ min: 1, max: 23 })}H`;
+      break;
+    case "byte":
+      value = Buffer.from(faker.string.alphanumeric(12)).toString("base64");
+      break;
+    case "password":
+      value = faker.internet.password({ length: Math.max(8, min) });
+      break;
+    default:
+      value = propertyString(propertyName) ?? faker.lorem.words({ min: 1, max: 4 });
   }
 
+  return fitStringLength(value, min, max);
+}
+
+function generatePatternString(source: string, min: number, max: number): string {
+  const pattern = new RegExp(source);
+  let value = faker.string.alphanumeric({ length: Math.max(min, 1) });
+  try {
+    const generator = new RandExp(pattern);
+    generator.max = Math.min(max, Math.max(min, 16));
+    generator.randInt = (min, max) => faker.number.int({ min, max });
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      value = fitStringLength(generator.gen(), min, max);
+      if (pattern.test(value)) return value;
+    }
+  } catch {
+    // The response validator still checks the candidate against the original pattern.
+  }
+  return value;
+}
+
+function fitStringLength(value: string, min: number, max: number): string {
   if (value.length < min) value += faker.string.alpha({ length: min - value.length });
   if (value.length > max) value = value.slice(0, max);
   return value;
@@ -266,20 +318,6 @@ function propertyString(name: string): string | undefined {
   if (/(^|[_-])(url|uri|website)$/.test(name)) return faker.internet.url();
   if (/(^|[_-])(description|bio|summary|content)$/.test(name)) return faker.lorem.sentence();
   return undefined;
-}
-
-function patternForFaker(pattern: string): string {
-  // Faker expects explicit character ranges and treats anchors in strings as literals.
-  let inCharacterClass = false;
-  return pattern.replace(/\\[\s\S]|\[|\]|\^|\$/g, (token, offset: number) => {
-    if (token === "[") inCharacterClass = true;
-    if (token === "]") inCharacterClass = false;
-    if (token === "^" && offset === 0) return "";
-    if (token === "$" && offset === pattern.length - 1 && !inCharacterClass) return "";
-    const range = token === "\\d" ? "0-9" : token === "\\w" ? "A-Za-z0-9_" : undefined;
-    if (range === undefined) return token;
-    return inCharacterClass ? range : `[${range}]`;
-  });
 }
 
 function generateNumber(schema: any, integer: boolean): number {
