@@ -16,7 +16,7 @@ import { useControlPlane } from "./control-plane.ts";
 import { getOperationMetadata } from "./operation-metadata.ts";
 import type { ServiceInfo, ServiceStatusRecord } from "./service-status.ts";
 export type { ServiceInfo } from "./service-status.ts";
-import { selectServices } from "./select-services.ts";
+import { selectServices, startupOrderDependencies } from "./select-services.ts";
 import { consumeGraphLauncher } from "./launch-metadata.ts";
 import { GraphLauncher } from "./service-graph-context.ts";
 
@@ -35,7 +35,7 @@ export type ServiceDefinition<S, T = unknown> = {
   watch?: string[];
   // debounce in milliseconds to coalesce rapid changes for this service
   watchDebounce?: number;
-  dependsOn?: { startup: readonly S[]; restart?: readonly S[] };
+  dependsOn?: { startup?: readonly S[]; waitFor?: readonly S[]; restart?: readonly S[] };
   options?: {
     // Keep an options object for future expansion or hooks; currently unused when operation is present
   };
@@ -138,6 +138,7 @@ export function useServiceGraph<S extends ServiceMap>(
       }
 
       const status = new Map<string, ServiceStatus>();
+      const resolvedStartup = new Set<string>();
 
       let restartRequested = withResolvers<string | undefined>("wait for a restart request");
       function requestRestart(service?: string) {
@@ -219,8 +220,10 @@ export function useServiceGraph<S extends ServiceMap>(
         yield* logger.stdout(`restarting service ${service}`);
         controlPlane.setServiceInfo(service, { state: "stopping" });
         controlPlane.setServiceInfo(service, { requestedSignal: "SIGTERM" });
-        // refresh the startup resolver
-        task.startup = withResolvers<void>();
+        // Keep pending waiters attached until a startup completes.
+        if (resolvedStartup.delete(service)) {
+          task.startup = withResolvers<void>();
+        }
 
         // Let the operation clean up before clearing its control-plane record.
         task.running.resolve();
@@ -257,7 +260,7 @@ export function useServiceGraph<S extends ServiceMap>(
       function* waitDeps(name: string, restartCount: number): Operation<void> {
         const deps =
           restartCount === 0
-            ? (effectiveServices[name].dependsOn?.startup ?? [])
+            ? startupOrderDependencies(effectiveServices[name], selection.selected)
             : (effectiveServices[name].dependsOn?.restart ?? []);
         yield* useAttributes({
           name: `service ${name}`,
@@ -342,9 +345,12 @@ export function useServiceGraph<S extends ServiceMap>(
               }
             }
 
-            if (controlPlane.getServiceInfo(service)?.state !== "failed") {
+            if (task.state === "stopping") return;
+
+            if (task.state !== "failed") {
               controlPlane.setServiceInfo(service, { state: "ready" });
             }
+            resolvedStartup.add(service);
             task.startup.resolve();
             // wait until the watcher asks for this service to be restarted
             yield* task.running.operation;

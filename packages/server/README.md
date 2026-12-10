@@ -253,6 +253,7 @@ type ServiceDefinition<T> = {
   watchDebounce?: number;
   dependsOn?: {
     startup?: string[];
+    waitFor?: string[];
     restart?: string[];
   };
 };
@@ -318,11 +319,13 @@ await rig.with.api.getUsers();
 ```ts
 dependsOn?: {
   startup?: string[];
+  waitFor?: string[];
   restart?: string[];
 }
 ```
 
 - `startup` lists services that must start before this one.
+- `waitFor` makes this service wait for any listed services that are selected for the same run to become ready. Subset selection and exclusion pruning still follow `startup`, and restarts follow `restart`. A dependency cycle among selected services through `startup` or `waitFor` is an error.
 - `restart` lists services whose restart should trigger a restart of this service (useful when using the watcher).
 
 ##### `watch` Watching & restart propagation

@@ -1,5 +1,5 @@
 type ServiceWithDependencies = {
-  dependsOn?: { startup: readonly string[] };
+  dependsOn?: { startup?: readonly string[]; waitFor?: readonly string[] };
 };
 
 export type ServiceSelection<S> = {
@@ -10,22 +10,16 @@ export type ServiceSelection<S> = {
   filtered: boolean;
 };
 
-export function selectServices<S extends Record<string, ServiceWithDependencies>>(
-  services: S,
-  subset?: Array<keyof S>,
-  exclude?: string[],
-): ServiceSelection<S> {
-  const nodes = Object.keys(services);
+function checkCycles(nodes: Iterable<string>, dependencies: (name: string) => readonly string[]) {
   const visiting = new Set<string>();
   const visited = new Set<string>();
 
-  // Reject startup dependency cycles before applying any filters.
   function visit(name: string) {
     if (visited.has(name)) return;
     if (visiting.has(name)) throw new Error("Cycle detected in services");
     visiting.add(name);
-    for (const dependency of services[name].dependsOn?.startup ?? []) {
-      if (dependency in services) visit(dependency);
+    for (const dependency of dependencies(name)) {
+      visit(dependency);
     }
     visiting.delete(name);
     visited.add(name);
@@ -33,6 +27,28 @@ export function selectServices<S extends Record<string, ServiceWithDependencies>
 
   for (const name of nodes) {
     visit(name);
+  }
+}
+
+export function selectServices<S extends Record<string, ServiceWithDependencies>>(
+  services: S,
+  subset?: Array<keyof S>,
+  exclude?: string[],
+): ServiceSelection<S> {
+  const nodes = Object.keys(services);
+
+  // Reject startup dependency cycles before applying any filters.
+  checkCycles(nodes, (name) =>
+    (services[name].dependsOn?.startup ?? []).filter((dependency) => dependency in services),
+  );
+
+  function checkStartupOrder(selected: Set<string>) {
+    if (![...selected].some((name) => services[name].dependsOn?.waitFor?.length)) return;
+    checkCycles(selected, (name) =>
+      startupOrderDependencies(services[name], selected).filter((dependency) =>
+        selected.has(dependency),
+      ),
+    );
   }
 
   // Normalize user filters and validate excluded names.
@@ -47,11 +63,13 @@ export function selectServices<S extends Record<string, ServiceWithDependencies>
 
   const filtered = requested !== undefined || excluded.size > 0;
   if (!filtered) {
+    const selected = new Set(nodes);
+    checkStartupOrder(selected);
     return {
       services,
       requested,
       excluded,
-      selected: new Set(nodes),
+      selected,
       filtered,
     };
   }
@@ -98,6 +116,8 @@ export function selectServices<S extends Record<string, ServiceWithDependencies>
     }
   }
 
+  checkStartupOrder(selected);
+
   // Build the typed service map for the selected graph.
   const picked: Partial<S> = {};
   for (const name of selected) {
@@ -105,4 +125,12 @@ export function selectServices<S extends Record<string, ServiceWithDependencies>
   }
 
   return { services: picked as S, requested, excluded, selected, filtered };
+}
+
+export function startupOrderDependencies(
+  service: ServiceWithDependencies,
+  selected: ReadonlySet<string>,
+): readonly string[] {
+  const { startup = [], waitFor = [] } = service.dependsOn ?? {};
+  return [...new Set([...startup, ...waitFor.filter((name) => selected.has(name))])];
 }
