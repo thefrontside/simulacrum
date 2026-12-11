@@ -82,7 +82,8 @@ export const convertObjToProp = <T extends { [k: string]: any }>(
     {} as Record<IdProp, T>,
   );
 
-export type { AnyState, TableOutput, IdProp } from "starfx";
+export { takeEvery } from "starfx";
+export type { AnyAction, AnyState, TableOutput, IdProp } from "starfx";
 
 export type PartialDocument = RecursivePartial<Document>;
 

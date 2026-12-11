@@ -1,16 +1,18 @@
+import { randomUUID } from "node:crypto";
+import { takeEvery } from "@simulacrum/foundation-simulator";
 import type {
   SimulationStore,
   ExtendSimulationSchema,
   ExtendSimulationSchemaInput,
   ExtendSimulationActions,
-  ExtendSimulationActionsInput,
   ExtendSimulationSelectors,
-  ExtendSimulationSelectorsInput,
+  AnyAction,
   AnyState,
   ExtendSimulationActionsInputLoose,
   ExtendSimulationSelectorsInputLoose,
   ExtendStoreConfig,
 } from "@simulacrum/foundation-simulator";
+import type { GitHubWebhookDestination, GitHubWebhookEvent } from "../webhooks.ts";
 import {
   convertInitialStateToStoreState,
   type GitHubStore,
@@ -32,17 +34,57 @@ export type GitHubSchema = ReturnType<ExtendedSchema>;
 export type GitHubActions = ReturnType<ExtendActions>;
 export type GitHubSelectors = ReturnType<ExtendSelectors>;
 
-export type ExtendedSimulationStore = SimulationStore<GitHubSchema, GitHubActions, GitHubSelectors>;
+export type ExtendedSimulationStore<Tasks = Record<string, unknown>> = SimulationStore<
+  GitHubSchema,
+  GitHubActions,
+  GitHubSelectors,
+  Tasks & WebhookActions
+>;
 
 // Public type for consumers of this package to declare the shape of an
 // `extendStore` argument. This wires the foundation `ExtendStoreConfig`
 // generics to the concrete GitHub schema/actions/selectors types so callers
 // get accurate typing when they provide schema/actions/selectors extensions.
-export type GitHubExtendStoreInput = ExtendStoreConfig<
+type GitHubStoreConfig<Tasks> = ExtendStoreConfig<
   GitHubSchema,
   GitHubActions,
-  GitHubSelectors
+  GitHubSelectors,
+  Tasks
 >;
+
+type FoundationTasks<Tasks> = NonNullable<GitHubStoreConfig<Tasks>["tasks"]>;
+type TaskContext<Tasks> = Parameters<FoundationTasks<Tasks>>[0];
+type Webhook = ReturnType<TaskContext<unknown>["createWebhook"]>;
+
+export type GitHubWebhookDelivery = GitHubWebhookEvent & { destination: string };
+
+const webhookEventType = "github:webhook";
+
+export type WebhookActions = {
+  emitWebhook: (event: GitHubWebhookEvent) => {
+    type: typeof webhookEventType;
+    payload: GitHubWebhookEvent;
+  };
+  sendWebhook: (delivery: GitHubWebhookDelivery) => ReturnType<ReturnType<Webhook["create"]>>;
+};
+
+type WebhookTaskContext = WebhookActions & {
+  sendWebhookOn: (
+    pattern: Parameters<typeof takeEvery>[0],
+    toDelivery: (action: AnyAction) => GitHubWebhookDelivery | undefined,
+  ) => () => ReturnType<typeof takeEvery>;
+};
+
+export type GitHubExtendStoreInput<Tasks = Record<string, unknown>> = Omit<
+  GitHubStoreConfig<Tasks>,
+  "schema" | "tasks"
+> & {
+  schema?: GitHubStoreConfig<Tasks>["schema"];
+  tasks?: (context: TaskContext<Tasks> & WebhookTaskContext) => {
+    tasks?: ReturnType<FoundationTasks<Tasks>>["tasks"];
+    actions: Tasks;
+  };
+};
 
 export type GitHubOrganizationWithRepositories = GitHubOrganization & {
   repositories: GitHubRepository[];
@@ -234,16 +276,89 @@ const extendSelectors =
     } as GitHubSelectors;
   };
 
-export const extendStore = (
+export const extendStore = <Tasks>(
   initialState: GitHubStore | undefined,
-  extended?: GitHubExtendStoreInput,
-): {
-  schema: ExtendSimulationSchemaInput<GitHubSchema>;
-  actions?: ExtendSimulationActionsInput<GitHubActions, GitHubSchema>;
-  selectors?: ExtendSimulationSelectorsInput<GitHubSelectors, GitHubSchema>;
-  logs?: boolean;
-} => ({
-  actions: extendActions(extended?.actions),
-  selectors: extendSelectors(extended?.selectors),
-  schema: inputSchema(initialState, extended?.schema),
-});
+  destinations: Record<string, string | GitHubWebhookDestination> | undefined,
+  eventNames: ReadonlySet<string>,
+  extended?: GitHubExtendStoreInput<Tasks>,
+): GitHubStoreConfig<Tasks & WebhookActions> => {
+  const urls = new Map<string, string>();
+  const subscriptions = new Map<string, string[]>();
+  for (const [name, destination] of Object.entries(destinations ?? {})) {
+    urls.set(name, typeof destination === "string" ? destination : destination.endpoint);
+    if (typeof destination === "string") continue;
+
+    for (const event of new Set(destination.events)) {
+      if (!eventNames.has(event)) {
+        throw new Error(`Unknown GitHub webhook event "${event}" for destination "${name}"`);
+      }
+      const subscribers = subscriptions.get(event) ?? [];
+      subscribers.push(name);
+      subscriptions.set(event, subscribers);
+    }
+  }
+
+  return {
+    tasks: (context) => {
+      const webhook = context.createWebhook("");
+      const deliver = webhook.create<{ url: string; event: string; payload: unknown }>(
+        "/github/send-webhook",
+        function* (ctx, next) {
+          const { url, event, payload } = ctx.payload;
+          ctx.request = ctx.req({
+            url,
+            headers: {
+              "Content-Type": "application/json",
+              "X-GitHub-Event": event,
+              "X-GitHub-Delivery": randomUUID(),
+            },
+            body: JSON.stringify(payload),
+          });
+          yield* next();
+        },
+      );
+
+      const sendWebhook: WebhookActions["sendWebhook"] = ({ destination, event, payload }) => {
+        const url = urls.get(destination);
+        if (!url) throw new Error(`Unknown GitHub webhook destination "${destination}"`);
+        return deliver({ url, event, payload });
+      };
+      const sendWebhookOn: WebhookTaskContext["sendWebhookOn"] = (pattern, toDelivery) =>
+        function* () {
+          yield* takeEvery(pattern, function* (action) {
+            if (action.type === deliver.toString()) return;
+
+            const delivery = toDelivery(action);
+            if (delivery) context.store.dispatch(sendWebhook(delivery));
+          });
+        };
+
+      const emitWebhook: WebhookActions["emitWebhook"] = (event) => ({
+        type: webhookEventType,
+        payload: event,
+      });
+      function* forwardWebhookEvents() {
+        yield* takeEvery(webhookEventType, function* ({ payload }) {
+          if (!payload) return;
+          for (const destination of subscriptions.get(payload.event) ?? []) {
+            context.store.dispatch(sendWebhook({ ...payload, destination }));
+          }
+        });
+      }
+
+      const user = extended?.tasks?.({ ...context, emitWebhook, sendWebhook, sendWebhookOn });
+
+      return {
+        tasks: [
+          webhook.task,
+          ...(subscriptions.size > 0 ? [forwardWebhookEvents] : []),
+          ...(user?.tasks ?? []),
+        ],
+        actions: Object.assign({}, user?.actions, { emitWebhook, sendWebhook }),
+      };
+    },
+    actions: extendActions(extended?.actions),
+    selectors: extendSelectors(extended?.selectors),
+    schema: inputSchema(initialState, extended?.schema),
+  };
+};

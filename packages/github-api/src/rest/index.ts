@@ -1,16 +1,18 @@
-import type { SimulationHandlers } from "@simulacrum/foundation-simulator";
+import type {
+  createFoundationSimulationServer,
+  SimulationHandlers,
+} from "@simulacrum/foundation-simulator";
 import type { ExtendedSimulationStore } from "../store/index.ts";
-import { getSchema, type SchemaFile } from "../utils.ts";
 import { blobAsBase64, commitStatusResponse, gitTrees } from "./utils.ts";
 
 const handlers =
-  (
+  <Tasks extends Record<string, unknown>>(
     initialState: Record<string, any> | undefined,
     extendedHandlers:
-      | ((simulationStore: ExtendedSimulationStore) => SimulationHandlers)
+      | ((simulationStore: ExtendedSimulationStore<Tasks>) => SimulationHandlers)
       | undefined,
   ) =>
-  (simulationStore: ExtendedSimulationStore): SimulationHandlers => {
+  (simulationStore: ExtendedSimulationStore<Tasks>): SimulationHandlers => {
     if (!initialState) return {};
     // note for any cases where it `return`s an object,
     //  that will validate the response per the schema
@@ -226,14 +228,18 @@ const handlers =
     };
   };
 
-export const openapi = (
+export const openapi = <Tasks extends Record<string, unknown>>(
   initialState: Record<string, any> | undefined,
   apiRoot: string,
-  apiSchema: SchemaFile | string,
-  openapiHandlers: ((simulationStore: ExtendedSimulationStore) => SimulationHandlers) | undefined,
+  document: NonNullable<
+    Parameters<typeof createFoundationSimulationServer>[0]["openapi"]
+  >[number]["document"],
+  openapiHandlers:
+    | ((simulationStore: ExtendedSimulationStore<Tasks>) => SimulationHandlers)
+    | undefined,
 ) => [
   {
-    document: getSchema(apiSchema),
+    document,
     handlers: handlers(initialState, openapiHandlers),
     apiRoot,
     additionalOptions: {

@@ -30,5 +30,6 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "isolatedDeclarations": false
-  }
+  },
+  "exclude": ["**/node_modules", "**/dist", "**/dist-ui"]
 }

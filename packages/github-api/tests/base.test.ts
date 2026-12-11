@@ -6,7 +6,7 @@ let host = "http://localhost";
 let url = `${host}:${basePort}`;
 
 describe.sequential("GET user endpoints", () => {
-  let server;
+  let server: Awaited<ReturnType<ReturnType<typeof simulation>["listen"]>> | undefined;
   beforeAll(async () => {
     let app = simulation({
       initialState: {
@@ -27,7 +27,7 @@ describe.sequential("GET user endpoints", () => {
     server = await app.listen(basePort);
   });
   afterAll(async () => {
-    await server.ensureClose();
+    await server?.ensureClose();
   });
 
   it("allows extending the router", async () => {

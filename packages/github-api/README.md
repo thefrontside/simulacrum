@@ -51,6 +51,37 @@ app.listen(3300, () =>
 
 It accepts an `{ initialState }` arg which allows one to define deeper data for the REST endpoints, and is required for GraphQL. You may additionaly `{ extend }` and provide more custom handling for your unique situation. This can also be used as a pattern to test updates to the simulator within your own setup prior to opening and discussing a pull request. It uses the `@simulacrum/foundation-simulator` which can referred to for documentation to `extend`.
 
+### Sending webhooks
+
+Set `endpoint` to the receiver's full URL and `events` to the GitHub webhook events
+it should receive. Event names come from the bundled GitHub OpenAPI description.
+Dispatch `emitWebhook` from a test or custom task to deliver an event to every matching
+endpoint.
+
+```js
+const app = simulation({
+  webhooks: {
+    app: { endpoint: "http://localhost:3000/webhooks/github", events: ["ping"] },
+  },
+});
+
+const { simulationStore } = await app.listen(3300);
+const { store, actions } = simulationStore;
+store.dispatch(
+  actions.emitWebhook({
+    event: "ping",
+    payload: { zen: "Keep it logically awesome." },
+  }),
+);
+```
+
+Use `actions.sendWebhook({ destination, event, payload })` to target one endpoint
+directly, regardless of its subscriptions. Task callbacks receive both action creators.
+The simulator sends an unsigned JSON POST with `X-GitHub-Event` and a generated
+`X-GitHub-Delivery` ID, using the payload you supply.
+
+Custom tasks can use `sendWebhookOn` to map other simulator store actions to webhook deliveries.
+
 ## Authentication and Authorization
 
 The simulator doesn't verify any tokens or permissions passed to it. This enables easily querying as needed. However, many systems are built with the expectation to undergo an Authenication flow as a first step. If this your situation, we recommend generating fake credentials that are valid, but not actually used in any environment. You may then commit these to the repository for use in any tests or local development.

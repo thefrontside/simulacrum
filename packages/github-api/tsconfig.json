@@ -2,9 +2,7 @@
   "extends": "../../tsconfig.json",
   "compilerOptions": {
     "baseUrl": ".",
-    "outDir": "dist",
-    // for codegen as it doesn't adhere
-    "verbatimModuleSyntax": false
+    "outDir": "dist"
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "example/**/*.ts"]
+  "include": ["src/**/*.ts", "tests/**/*.ts", "example/**/*.ts", "codegen.ts", "sync.ts"]
 }

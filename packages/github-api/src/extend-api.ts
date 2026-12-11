@@ -8,15 +8,18 @@ type FoundationExtendRouter = NonNullable<
 >;
 
 export const extendRouter =
-  (
+  <Tasks extends Record<string, unknown>>(
     extend:
       | ((
           router: Parameters<FoundationExtendRouter>[0],
-          simulationStore: ExtendedSimulationStore,
+          simulationStore: ExtendedSimulationStore<Tasks>,
         ) => void)
       | undefined,
   ) =>
-  (router: Parameters<FoundationExtendRouter>[0], simulationStore: ExtendedSimulationStore) => {
+  (
+    router: Parameters<FoundationExtendRouter>[0],
+    simulationStore: ExtendedSimulationStore<Tasks>,
+  ) => {
     if (extend) {
       extend(router, simulationStore);
     }

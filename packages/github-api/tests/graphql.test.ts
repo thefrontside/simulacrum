@@ -17,7 +17,7 @@ const client = graphql.defaults({
 });
 
 describe.sequential("graphql queries", () => {
-  let server;
+  let server: Awaited<ReturnType<ReturnType<typeof simulation>["listen"]>> | undefined;
   beforeAll(async () => {
     let app = simulation({
       initialState: {
@@ -31,7 +31,7 @@ describe.sequential("graphql queries", () => {
     server = await app.listen(basePort);
   });
   afterAll(async () => {
-    await server.ensureClose();
+    await server?.ensureClose();
   });
 
   it("validates with 200 response", async () => {

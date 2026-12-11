@@ -238,7 +238,10 @@ export function createSimulationStore<
   } as {
     store: GeneratedStore<ExtendedSimulationSchema>;
     schema: GeneratedSchema<ExtendedSimulationSchema>[0];
-    actions: ActionsType & ExtendedSimulationActions & Record<string, unknown>;
+    actions: ActionsType &
+      ExtendedSimulationActions &
+      ExtendedSimulationTasks &
+      Record<string, unknown>;
     selectors: ExtendedSimulationSelectors;
   };
 }
