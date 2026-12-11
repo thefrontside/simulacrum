@@ -349,7 +349,8 @@ createServiceTestRig(
 
 - `useServiceTestRig(...)` is the `Operation`-flavored version for use inside an Effection scope.
 - `createServiceTestRig(...)` is the `Promise`-flavored version for any non-Effection caller that still needs explicit shutdown.
-- `createWith({ graph })` runs after the graph has started, so ports and other startup metadata are already available.
+- `createWith({ graph })` runs after the graph has started. Read `graph.ports` for the full table computed at startup, including secondary ports and ports for services outside the selected subset.
+- Read `graph.status.get(serviceName)` for a started service's state, bound port, PID, and command when available. Use the bound port when a simulator allocates an ephemeral port with `0` or you need the effective control port after an override.
 - `createWith(...)` returns the helper object directly. In practice that means you will usually put generator methods on the helpers for Effection usage and async methods on the helpers for promise usage.
 
 ```ts

@@ -53,6 +53,8 @@ type ServiceMap = Record<string, ServiceDefinition<string, any>>;
 
 export type ServiceGraph<S extends ServiceMap> = {
   services: S;
+  /** The full port allocation computed at startup. */
+  ports: GraphPorts;
   serviceUpdates: Stream<ServiceUpdate, unknown> | undefined;
   serviceChanges: Stream<ServiceUpdate, unknown> | undefined;
   status: Map<string, ServiceStatus>;
@@ -442,6 +444,7 @@ export function useServiceGraph<
 
         yield* provide({
           services,
+          ports,
           serviceUpdates: watcher?.serviceUpdates,
           serviceChanges: watcher?.serviceChanges,
           status,

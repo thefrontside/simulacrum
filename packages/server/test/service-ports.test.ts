@@ -47,9 +47,19 @@ it("recomputes ports from the full graph and makes them available to selected se
     api: [7106],
   });
   assert.deepEqual(runner.allocatePorts(), expectedPorts);
-  const rig = createServiceTestRig(runner, { subset: ["notifications-kafka"] })();
+  const rig = createServiceTestRig(runner, {
+    subset: ["notifications-kafka"],
+    createWith({ graph }) {
+      return {
+        ports: graph.ports,
+        serviceState: graph.status.get("notifications-kafka")?.state,
+      };
+    },
+  })();
   try {
-    await rig.start();
+    const { with: info } = await rig.start();
+    assert.deepEqual(info.ports, expectedPorts);
+    assert.equal(info.serviceState, "ready");
   } finally {
     await rig.halt();
   }
