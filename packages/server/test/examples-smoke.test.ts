@@ -38,6 +38,24 @@ describe("example as service rig", { concurrency: 1 }, () => {
           return status.ok;
         }, 2000);
       }
+
+      for (const [sender, peer] of [
+        ["A", "G"],
+        ["D", "L"],
+      ]) {
+        assert.deepStrictEqual(provided.ports[peer], [0]);
+        const peerPort = provided.status.get(peer)?.port;
+        assert.ok(peerPort);
+        yield* waitForOperation(function* () {
+          const response = yield* until(fetch(`http://127.0.0.1:${peerPort}/_simulation/state`));
+          const { state } = (yield* until(response.json())) as {
+            state: { events: Record<string, { direction: string; peer: string }> };
+          };
+          return Object.values(state.events).some(
+            (event) => event.direction === "in" && event.peer === sender,
+          );
+        }, 15000);
+      }
     });
   });
 

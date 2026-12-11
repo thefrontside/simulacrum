@@ -82,10 +82,12 @@
     "http-proxy-middleware": "^3.0.5",
     "openapi-backend": "^5.17.0",
     "starfx": "^0.16.1",
+    "ws": "^8.23.2",
     "zod": "^4.4.3"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",
-    "@types/express": "^5.0.3"
+    "@types/express": "^5.0.6",
+    "@types/ws": "^8.18.2"
   }
 }

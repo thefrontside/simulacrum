@@ -18,10 +18,12 @@ const servicesMap = {
     watch: ["./example/services/basic-sim.ts"],
   },
   fast: {
+    ports: [0],
     operation: useSimulation("fast", "./example/services/basic-sim-1.ts"),
     watch: ["./example/services/basic-sim-1.ts"],
   },
   slow: {
+    ports: [0],
     operation: useSimulation("slow", "./example/services/basic-sim-2.ts"),
     watch: ["./example/services/basic-sim-2.ts"],
   },
