@@ -6,7 +6,6 @@ import {
   withResolvers,
   each,
   createContext,
-  call,
 } from "effection";
 import { ProcessApi } from "@effectionx/process";
 
@@ -20,7 +19,7 @@ export type { ServiceInfo } from "./service-status.ts";
 import { selectServices, startupOrderDependencies } from "./select-services.ts";
 import { consumeGraphLauncher } from "./launch-metadata.ts";
 import { GraphLauncher } from "./service-graph-context.ts";
-import { createPortAllocator, ServicePorts } from "./service-ports.ts";
+import { createPortAllocator, resolvePortAllocation, ServicePorts } from "./service-ports.ts";
 import type {
   AllocatePorts,
   GraphPortAllocation,
@@ -147,9 +146,15 @@ export function useServiceGraph<
 > {
   type Allocator = PortAllocator<Options[0]>;
   const [options] = config;
+  const preferredControlPort = options?.controlPort;
+  if (preferredControlPort !== undefined && Object.hasOwn(services, "simulacrum")) {
+    throw new Error("'simulacrum' is reserved for the graph's control plane");
+  }
   const allocatePorts = createPortAllocator<PortAllocationArgs<Allocator>>(
     process.cwd(),
-    services,
+    preferredControlPort === undefined
+      ? services
+      : { ...services, simulacrum: { ports: [preferredControlPort] } },
     options?.allocatePorts,
   );
   const runGraph = (subset?: Array<keyof S>, runOptions?: ServiceGraphRunOptions) => {
@@ -159,7 +164,6 @@ export function useServiceGraph<
       const effectiveRunOptions = {
         watch: runOptions?.watch ?? options?.watch,
         watchDebounce: runOptions?.watchDebounce ?? options?.watchDebounce,
-        controlPort: runOptions?.controlPort ?? options?.controlPort,
         exclude: runOptions?.exclude,
         requestStop: runOptions?.requestStop,
       };
@@ -171,8 +175,10 @@ export function useServiceGraph<
       });
       const selection = selectServices(services, subset, effectiveRunOptions.exclude);
       const effectiveServices = selection.services;
-      // call unwraps promises at runtime, including functions typed to return a value or a promise.
-      const ports = (yield* call(allocatePorts)) as GraphPorts;
+      const ports = yield* resolvePortAllocation(allocatePorts);
+      const controlPort =
+        runOptions?.controlPort ??
+        (preferredControlPort === undefined ? undefined : ports.simulacrum[0]);
       if (selection.filtered) {
         yield* useAttributes({
           name: "serviceGraph",
@@ -201,7 +207,7 @@ export function useServiceGraph<
 
       const controlPlane = yield* useControlPlane({
         data: options?.globalData ?? {},
-        port: effectiveRunOptions.controlPort,
+        port: controlPort,
         services: Object.keys(effectiveServices),
         requestStop: effectiveRunOptions.requestStop,
         requestRestart,

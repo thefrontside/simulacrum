@@ -3,6 +3,11 @@ import { fileURLToPath } from "node:url";
 import { simulationCLI } from "../../src/cli.ts";
 import { useServiceGraph } from "../../src/service-graph.ts";
 
+const allocationFlag = "fixture-allocated-control-port=";
+const allocatedControlPort = process.argv
+  .find((arg) => arg.startsWith(allocationFlag))
+  ?.slice(allocationFlag.length);
+
 export const services = useServiceGraph(
   {},
   {
@@ -10,6 +15,14 @@ export const services = useServiceGraph(
     ...(process.env.SIMULACRUM_TEST_GRAPH_CONTROL_PORT
       ? { controlPort: Number(process.env.SIMULACRUM_TEST_GRAPH_CONTROL_PORT) }
       : {}),
+    ...(allocatedControlPort === undefined
+      ? {}
+      : {
+          controlPort: 0,
+          async allocatePorts() {
+            return { simulacrum: [Number(allocatedControlPort)] };
+          },
+        }),
   },
 );
 

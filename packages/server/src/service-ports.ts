@@ -1,4 +1,4 @@
-import { createContext } from "effection";
+import { call, createContext, type Operation } from "effection";
 import { isPromise } from "node:util/types";
 
 export type GraphPorts = Readonly<Record<string, readonly number[]>>;
@@ -18,6 +18,13 @@ export type AllocatePorts<
 
 /** The assigned ports for the current service, in declaration order. */
 export const ServicePorts = createContext<readonly number[]>("ServicePorts");
+
+export function* resolvePortAllocation(
+  allocatePorts: () => GraphPortAllocation,
+): Operation<GraphPorts> {
+  // call unwraps promises returned by callbacks with a mixed sync and async return type.
+  return (yield* call(allocatePorts)) as GraphPorts;
+}
 
 export function createPortAllocator<A extends unknown[]>(
   cwd: string,

@@ -98,6 +98,32 @@ it("waits for async port allocation and validates the result", async () => {
   assert.equal(started, true);
 });
 
+it("allocates the configured control port and allows a runner override", async () => {
+  const graph = useServiceGraph(
+    {},
+    {
+      controlPort: 1,
+      allocatePorts({ services }) {
+        assert.deepEqual(services.simulacrum, [1]);
+        return { simulacrum: [0] };
+      },
+    },
+  );
+  assert.deepEqual(graph.allocatePorts(), { simulacrum: [0] });
+
+  const allocatedPort = await run(function* () {
+    const running = yield* graph();
+    const port = running.status.get("simulacrum")?.port;
+    assert(port && port !== 1);
+    return port;
+  });
+
+  await run(function* () {
+    const running = yield* graph(undefined, { controlPort: allocatedPort });
+    assert.equal(running.status.get("simulacrum")?.port, allocatedPort);
+  });
+});
+
 it("lets a service pass allocated ports explicitly as process arguments", async () => {
   function* launch() {
     const [port] = yield* ServicePorts.expect();

@@ -668,3 +668,34 @@ it("can restart a backgrounded graph through the CLI", async () => {
     yield* waitForFetchClosed(`http://127.0.0.1:${controlPort}/health`, 5000);
   });
 });
+
+it("uses the allocated control port to start, query, restart, and stop a background graph", async () => {
+  const controlPort = await getAvailablePort();
+  const fixture = fileURLToPath(new URL("./fixtures/background-graph.ts", import.meta.url));
+  const cwd = fileURLToPath(new URL("..", import.meta.url));
+  const url = `http://127.0.0.1:${controlPort}`;
+
+  async function cli(flag: string) {
+    const result = await waitForExit(
+      spawn(process.execPath, [fixture, flag, `fixture-allocated-control-port=${controlPort}`], {
+        cwd,
+        stdio: ["ignore", "pipe", "pipe"],
+      }),
+    );
+    assert.strictEqual(result.code, 0, result.stderr || result.stdout);
+    return result.stdout;
+  }
+
+  try {
+    await cli("--background");
+    const status = await cli("--status");
+    assert(status.includes(`simulacrum: ready; port ${controlPort}`), status);
+    await cli("--restart");
+    await cli("--stop");
+    await run(function* () {
+      yield* waitForFetchClosed(`${url}/health`, 5000);
+    });
+  } finally {
+    await fetch(`${url}/stop`, { method: "POST" }).catch(() => {});
+  }
+});

@@ -25,6 +25,7 @@ import type {
 import { Debugging, logger } from "./logging.ts";
 import { GRAPH_LAUNCHER_ENV, type ProcessCommand } from "./launch-metadata.ts";
 import { DEFAULT_PROCESS_SHUTDOWN_GRACE } from "./reaper.ts";
+import { resolvePortAllocation } from "./service-ports.ts";
 
 export const DEFAULT_CONTROL_PORT = 43034;
 export const DEFAULT_STARTUP_TIMEOUT = 120_000;
@@ -402,8 +403,16 @@ export function* simulationCLIOp<S extends Record<string, ServiceDefinition<stri
     if (!Number.isSafeInteger(startupTimeout) || startupTimeout < 0) {
       throw new Error(`invalid startup timeout '${startupTimeout}'`);
     }
-    const controlPort =
-      requestedControlPort ?? serviceGraph.options?.controlPort ?? DEFAULT_CONTROL_PORT;
+    const configuredControlPort = serviceGraph.options?.controlPort;
+    let controlPort = requestedControlPort ?? configuredControlPort ?? DEFAULT_CONTROL_PORT;
+    if (
+      requestedControlPort === undefined &&
+      configuredControlPort !== undefined &&
+      serviceGraph.options?.allocatePorts
+    ) {
+      const ports = yield* resolvePortAllocation(serviceGraph.allocatePorts);
+      controlPort = ports.simulacrum?.[0] ?? controlPort;
+    }
     yield* useAttributes({
       name: "cli",
       subset: subset ? subset.join(", ") : "",
@@ -421,7 +430,7 @@ export function* simulationCLIOp<S extends Record<string, ServiceDefinition<stri
 
     const runOptions: ServiceGraphRunOptions = {
       watch: !!values.watch,
-      controlPort: requestedControlPort,
+      controlPort: configuredControlPort === undefined ? requestedControlPort : controlPort,
       exclude: excluded,
     };
     if (values["watch-debounce"]) {

@@ -211,7 +211,7 @@ All fields are optional.
 | `globalData`    | `Record<string, unknown>`            | JSON-serializable data served at `/data` and passed to simulation factories as `initData`.                                                                            |
 | `watch`         | `boolean`                            | Starts the file watcher when `true`. The watcher also starts when a selected service declares watch paths.                                                            |
 | `watchDebounce` | `number`                             | Window in milliseconds for coalescing repeated file changes. Defaults to 250 ms.                                                                                      |
-| `controlPort`   | `number`                             | Listening port for the graph's HTTP control plane.                                                                                                                    |
+| `controlPort`   | `number`                             | Preferred listening port for the graph's HTTP control plane. Included in port allocation under `simulacrum`.                                                          |
 | `allocatePorts` | Synchronous or asynchronous function | Receives `GraphPortInfo` and any optional caller arguments. Returns a table of port numbers by service name. See [ports and allocatePorts](#ports-and-allocateports). |
 
 ###### Returns
@@ -219,7 +219,7 @@ All fields are optional.
 - `ServiceGraphRunner<ServicesMap>` - a runner operation factory that starts the graph when invoked
 - `runner.allocatePorts(...args)` - returns the assigned ports by service name, directly or as a promise according to the configured allocator
 - `options`:
-  - `simulationCLI` uses service graph `options.controlPort` when no `--control-port` override is supplied.
+  - `simulationCLI` uses the allocated control port when no `--control-port` override is supplied.
 
 Call the runner inside an `effection` scope to start the graph:
 
@@ -247,9 +247,8 @@ const graph = yield * runner(["api"], { controlPort: 4310 });
 ```
 
 File watching: pass `options.watch = true` and `options.watchDebounce` to enable watching and restart propagation across dependents. This is enabled through the CLI helper.
-Control port: pass `options.controlPort` or `runner(..., { controlPort })` when you want the runtime service to bind to a stable port for background/recall workflows.
+Pass `runner(..., { controlPort })` to override the control port for a single run.
 Exclude services: pass `runner(undefined, { exclude: ["worker"] })` or combine it with a subset to skip named services and automatically prune dependents that no longer have their startup requirements.
-The CLI uses the graph's configured `controlPort` when `--control-port` is omitted; otherwise it defaults to `43034`. An explicit CLI `--control-port` overrides the graph configuration.
 
 Each item in the `ServicesMap` passed as the first argument to `useServiceGraph` is a `ServiceDefinition`.
 
@@ -303,19 +302,23 @@ export const graph = useServiceGraph(
       operation: useSimulation("auth", "./auth-simulator.ts"),
     },
   },
-  { allocatePorts },
+  { controlPort: 43034, allocatePorts },
 );
 ```
 
-The hash selects one of 1,000 blocks starting at port 20,000. This graph uses three ports in a 32-port block, and the same checkout path and port declarations produce the same assignments each time.
+The hash selects one of 1,000 blocks starting at port 20,000. This graph uses four ports in a 32-port block, and the same checkout path and port declarations produce the same assignments each time. Setting `controlPort` adds the preferred port as `services.simulacrum[0]` in the allocator input. The graph uses the returned `simulacrum[0]` to bind the control plane.
 
 This is useful such as when using Playwright which needs the port allocation for these services in the config. A Playwright config can import the graph and compute its URLs before the services start.
 
 ```ts
 import { graph } from "./service-graph.ts";
 
-const apiPorts = graph.allocatePorts().api;
+const {
+  api: apiPorts,
+  simulacrum: [controlPort],
+} = graph.allocatePorts();
 const baseURL = `http://127.0.0.1:${apiPorts[0]}`;
+const readyURL = `http://127.0.0.1:${controlPort}/ready`;
 ```
 
 An allocator can return the port table directly or return a promise. With an async allocator, use `const ports = await graph.allocatePorts()`. The allocator receives `{ cwd, services }`. Ideally, write the allocator as a pure function so the same inputs always produce the same assignments. This will allow running the function multiple times for more advanced startup sequences, e.g. when using Playwright and you want the option to dynamically target and reuse an existing, running simulation graph.
@@ -586,7 +589,7 @@ node ./service-graph.ts --stop
 
 - Foreground inherits stdio to print it to your terminal; Ctrl+C requests `POST /stop` and waits for graceful shutdown before signaling the managed child as a fallback. `--background` runs a detached process and waits until all selected services report ready.
 - `--stop` sends `POST /stop` to the runtime service on the requested control port. It works for both foreground and background graphs.
-- `--control-port` overrides the graph's configured `controlPort`; when neither is set, the service graph defaults to `43034`.
+- An explicit `--control-port` overrides the allocated or configured port. With no configured `controlPort`, the CLI uses `43034` for managed launches and control commands. Use a nonzero allocation so `--status`, `--restart`, and `--stop` can find the running graph.
 - The `--background` mode polls the control plane's HTTP `GET /ready` endpoint internally. Each request waits up to 30 seconds, and the client retries after a 504 until its total startup wait expires.
 - `--startup-timeout` sets the total background CLI wait in milliseconds and defaults to `120000`. `simulationCLI` also accepts `startupTimeout` in its options. If it expires, the CLI requests graceful graph shutdown, waits for the shared grace period, then escalates if needed before reporting the timeout.
 
