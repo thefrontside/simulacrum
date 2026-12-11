@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.12.0]
+
+### Enhancements
+
+- [`67eab6d`](https://github.com/thefrontside/simulacrum/commit/67eab6debbe8a2ba48c9bf8906d647b37f52729e) ([#394](https://github.com/thefrontside/simulacrum/pull/394) by [@jbolda](https://github.com/thefrontside/simulacrum/../../jbolda)) Add `waitFor` in service graph which will control dependency ordering, but will not have a hard dependency requirement like `startup`. `startup` also always includes a service such as when using `subset`, but `waitFor` does not.
+
+### Bug Fixes
+
+- [`8b1905f`](https://github.com/thefrontside/simulacrum/commit/8b1905f4b64c21010e9b1c9e88dc7f98a3a06d14) ([#396](https://github.com/thefrontside/simulacrum/pull/396) by [@jbolda](https://github.com/thefrontside/simulacrum/../../jbolda)) Allow port assignment when defining the service graph. A synchronous or asynchronous `allocatePorts` function can choose ports for the services and the configured control plane. This is particularly useful when running a service graph in multiple worktrees.
+
 ## [0.11.0]
 
 ### Enhancements
