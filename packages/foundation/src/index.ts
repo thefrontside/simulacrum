@@ -8,6 +8,7 @@ import type {
 import type { Server, IncomingMessage, ServerResponse } from "node:http";
 import { fdir } from "fdir";
 import fs from "node:fs";
+import { once } from "node:events";
 import path from "node:path";
 import { defu } from "defu";
 import { OpenAPIBackend } from "openapi-backend";
@@ -414,9 +415,7 @@ export function createFoundationSimulationServer<
         const server = genericAppServer.listen(...listenArgs);
 
         if (!server.listening) {
-          await new Promise<void>((resolve) => {
-            server.once("listening", resolve);
-          });
+          await once(server, "listening");
         }
 
         const address = server.address();

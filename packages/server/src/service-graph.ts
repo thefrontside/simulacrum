@@ -6,6 +6,7 @@ import {
   withResolvers,
   each,
   createContext,
+  call,
 } from "effection";
 import { ProcessApi } from "@effectionx/process";
 
@@ -19,6 +20,13 @@ export type { ServiceInfo } from "./service-status.ts";
 import { selectServices, startupOrderDependencies } from "./select-services.ts";
 import { consumeGraphLauncher } from "./launch-metadata.ts";
 import { GraphLauncher } from "./service-graph-context.ts";
+import { createPortAllocator, ServicePorts } from "./service-ports.ts";
+import type {
+  AllocatePorts,
+  GraphPortAllocation,
+  GraphPortInfo,
+  GraphPorts,
+} from "./service-ports.ts";
 
 /**
  * Context key for the Simulacrum gateway listening port.
@@ -31,6 +39,7 @@ export const SimulacrumEndpoint = createContext<number>("SimulacrumEndpoint");
 
 export type ServiceDefinition<S, T = unknown> = {
   operation: Operation<T>;
+  ports?: readonly number[];
   // folders/files to watch for changes which should cause a restart
   watch?: string[];
   // debounce in milliseconds to coalesce rapid changes for this service
@@ -69,22 +78,48 @@ export type ServiceGraphRunOptions = {
   requestRestart?: ((service?: string) => void) | undefined;
 };
 
-export type ServiceGraphOptions = {
+export type ServiceGraphOptions<
+  A extends unknown[] = [],
+  R extends GraphPortAllocation = GraphPortAllocation,
+> = {
   globalData?: Record<string, unknown>;
   watch?: boolean;
   watchDebounce?: number;
   controlPort?: number;
+  allocatePorts?: AllocatePorts<A, R>;
 };
 
-export type ServiceGraphRunner<S extends ServiceMap> = ((
+export type ServiceGraphRunner<
+  S extends ServiceMap,
+  A extends unknown[] = [],
+  R extends GraphPortAllocation = GraphPortAllocation,
+> = ((
   subset?: Array<keyof S>,
   runOptions?: ServiceGraphRunOptions,
 ) => Operation<ServiceGraph<S>>) & {
-  options?: ServiceGraphOptions | undefined;
+  options?: ServiceGraphOptions<A> | undefined;
+  allocatePorts(...args: A | []): R;
 };
 
 export type ServiceGraphFor<R extends ServiceGraphRunner<any>> =
   R extends ServiceGraphRunner<infer S> ? ServiceGraph<S> : never;
+
+type PortAllocationResult<Allocator> = Allocator extends (...args: never[]) => infer Result
+  ? Result extends Promise<GraphPorts>
+    ? Promise<GraphPorts>
+    : GraphPorts
+  : GraphPorts;
+
+type PortAllocator<Options> = Options extends { allocatePorts?: unknown }
+  ? Options["allocatePorts"]
+  : undefined;
+
+type PortAllocationArgs<Allocator> = Allocator extends (
+  info: GraphPortInfo,
+  ...args: infer Args
+) => unknown
+  ? Args
+  : [];
 
 /**
  * Start a graph of services with dependency ordering and optional file
@@ -96,17 +131,28 @@ export type ServiceGraphFor<R extends ServiceGraphRunner<any>> =
  * callers.
  *
  * @param services - a map of service names to definitions
- * @param options - optional graph configuration such as `globalData`, watching, and `controlPort`
+ * @param config - optional graph configuration such as `globalData`, watching, and `controlPort`
  * @returns a runner function returning the graph operation
  */
-export function useServiceGraph<S extends ServiceMap>(
+export function useServiceGraph<
+  S extends ServiceMap,
+  Options extends [options?: ServiceGraphOptions] = [options?: ServiceGraphOptions<[], GraphPorts>],
+>(
   services: S,
-  options?: ServiceGraphOptions,
-): ServiceGraphRunner<S> {
-  const runner: ServiceGraphRunner<S> = (
-    subset?: Array<keyof S>,
-    runOptions?: ServiceGraphRunOptions,
-  ) => {
+  ...config: Options
+): ServiceGraphRunner<
+  S,
+  PortAllocationArgs<PortAllocator<Options[0]>>,
+  PortAllocationResult<PortAllocator<Options[0]>>
+> {
+  type Allocator = PortAllocator<Options[0]>;
+  const [options] = config;
+  const allocatePorts = createPortAllocator<PortAllocationArgs<Allocator>>(
+    process.cwd(),
+    services,
+    options?.allocatePorts,
+  );
+  const runGraph = (subset?: Array<keyof S>, runOptions?: ServiceGraphRunOptions) => {
     return resource<ServiceGraph<S>>(function* (provide) {
       yield* GraphLauncher.set(consumeGraphLauncher());
 
@@ -125,6 +171,8 @@ export function useServiceGraph<S extends ServiceMap>(
       });
       const selection = selectServices(services, subset, effectiveRunOptions.exclude);
       const effectiveServices = selection.services;
+      // call unwraps promises at runtime, including functions typed to return a value or a promise.
+      const ports = (yield* call(allocatePorts)) as GraphPorts;
       if (selection.filtered) {
         yield* useAttributes({
           name: "serviceGraph",
@@ -298,6 +346,7 @@ export function useServiceGraph<S extends ServiceMap>(
           // run the service in a scoped child operation so it can be cleanly
           // cancelled when a file change triggers a restart
           const serviceTask = yield* spawn(function* () {
+            yield* ServicePorts.set(Object.hasOwn(ports, service) ? ports[service] : []);
             yield* ProcessApi.around({
               *exec(args, next) {
                 const [command, options] = args;
@@ -397,6 +446,10 @@ export function useServiceGraph<S extends ServiceMap>(
     });
   };
 
-  runner.options = options;
-  return runner;
+  runGraph.options = options;
+  // deals with unwinding the natural union that comes from either sync or async port allocation
+  runGraph.allocatePorts = allocatePorts as (
+    ...args: PortAllocationArgs<Allocator> | []
+  ) => PortAllocationResult<Allocator>;
+  return runGraph;
 }

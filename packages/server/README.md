@@ -191,14 +191,8 @@ See `@simulacrum/foundation-simulator` for a basis to build simulators for your 
 ```ts
 useServiceGraph(
   services: ServicesMap,
-  options?: {
-    globalData?: Record<string, unknown>;
-    watch?: boolean;
-    watchDebounce?: number;
-    controlPort?: number;
-  },
+  options?: ServiceGraphOptions,
 ): ServiceGraphRunner<ServicesMap>
-
 ```
 
 Creates a runner for a graph of services, simulators, and supporting processes.
@@ -206,11 +200,24 @@ Creates a runner for a graph of services, simulators, and supporting processes.
 ###### Parameters
 
 - `services` - a map of service definitions keyed by service name
-- `options` - optional graph-level settings for `globalData`, file watching, and watch debounce behavior
+- `options` - optional graph-level configuration
+
+###### ServiceGraphOptions
+
+All fields are optional.
+
+| Field           | Type                                 | Behavior                                                                                                                                                              |
+| --------------- | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `globalData`    | `Record<string, unknown>`            | JSON-serializable data served at `/data` and passed to simulation factories as `initData`.                                                                            |
+| `watch`         | `boolean`                            | Starts the file watcher when `true`. The watcher also starts when a selected service declares watch paths.                                                            |
+| `watchDebounce` | `number`                             | Window in milliseconds for coalescing repeated file changes. Defaults to 250 ms.                                                                                      |
+| `controlPort`   | `number`                             | Listening port for the graph's HTTP control plane.                                                                                                                    |
+| `allocatePorts` | Synchronous or asynchronous function | Receives `GraphPortInfo` and any optional caller arguments. Returns a table of port numbers by service name. See [ports and allocatePorts](#ports-and-allocateports). |
 
 ###### Returns
 
 - `ServiceGraphRunner<ServicesMap>` - a runner operation factory that starts the graph when invoked
+- `runner.allocatePorts(...args)` - returns the assigned ports by service name, directly or as a promise according to the configured allocator
 - `options`:
   - `simulationCLI` uses service graph `options.controlPort` when no `--control-port` override is supplied.
 
@@ -249,6 +256,7 @@ Each item in the `ServicesMap` passed as the first argument to `useServiceGraph`
 ```ts
 type ServiceDefinition<T> = {
   operation: Operation<T>;
+  ports?: readonly number[];
   watch?: string[];
   watchDebounce?: number;
   dependsOn?: {
@@ -265,6 +273,54 @@ type ServiceDefinition<T> = {
 - Each service must provide an `operation: Operation<void>` or another long-lived `effection` operation that resolves when the service is ready.
 - The operation may also return service metadata such as `{ port: number }` or `{ port: number; pid: number }` to surface runtime information in the graph's `status` map. We also track all PIDs launched through `@effectionx/process` so the graph can track their lifecycle and clean them up in failure situations.
 - If you are defining your own custom operation, use `try { ... yield* suspend(); } finally { ... }` inside an `effection` operation or `resource()` to run cleanup logic when the service stops.
+
+##### `ports` and `allocatePorts`
+
+Declare each service's preferred ports as an ordered list of numbers. To run the same graph from multiple worktrees, for example, use `cwd` to assign each checkout a repeatable block of ports.
+
+```ts
+import { createHash } from "node:crypto";
+import { useServiceGraph, useSimulation, type GraphPortInfo } from "@simulacrum/server";
+
+function allocatePorts({ cwd, services }: GraphPortInfo) {
+  const hash = createHash("sha256").update(cwd).digest().readUInt32BE(0);
+  const blockSize = 32;
+  let nextPort = 20_000 + (hash % 1_000) * blockSize;
+
+  return Object.fromEntries(
+    Object.entries(services).map(([name, ports]) => [name, ports.map(() => nextPort++)]),
+  );
+}
+
+export const graph = useServiceGraph(
+  {
+    api: {
+      ports: [5000, 5001],
+      operation: useSimulation("api", "./api-simulator.ts"),
+    },
+    auth: {
+      ports: [5002],
+      operation: useSimulation("auth", "./auth-simulator.ts"),
+    },
+  },
+  { allocatePorts },
+);
+```
+
+The hash selects one of 1,000 blocks starting at port 20,000. This graph uses three ports in a 32-port block, and the same checkout path and port declarations produce the same assignments each time.
+
+This is useful such as when using Playwright which needs the port allocation for these services in the config. A Playwright config can import the graph and compute its URLs before the services start.
+
+```ts
+import { graph } from "./service-graph.ts";
+
+const apiPorts = graph.allocatePorts().api;
+const baseURL = `http://127.0.0.1:${apiPorts[0]}`;
+```
+
+An allocator can return the port table directly or return a promise. With an async allocator, use `const ports = await graph.allocatePorts()`. The allocator receives `{ cwd, services }`. Ideally, write the allocator as a pure function so the same inputs always produce the same assignments. This will allow running the function multiple times for more advanced startup sequences, e.g. when using Playwright and you want the option to dynamically target and reuse an existing, running simulation graph.
+
+Custom Effection operations can read their assigned ports with `yield* ServicePorts.get()` and use them to configure processes they launch.
 
 #### Test rigs
 
@@ -436,7 +492,7 @@ operation: useSimulation("app", (initData) => {
 
 If `globalData` is set on the graph runner, `useSimulation` fetches it from the simulacrum gateway and passes it as `initData` to your factory or child module.
 
-When the factory form is used, `useSimulation` calls `await simulator.listen()` to obtain `{ port }` and records that port in the graph `status` map.
+`useSimulation` records the simulator's bound port in the graph `status` map. Both forms accept `{ port }` to set the listening port when the service has no assigned graph port. Otherwise the simulator uses its own configured default.
 
 > [!WARNING]
 > Watching and code reload semantics are only fully supported when the simulator runs as a subprocess. Restarting an in-process simulator does not clear the module cache.
