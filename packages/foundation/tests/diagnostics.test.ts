@@ -56,19 +56,35 @@ describe("foundation diagnostics", () => {
     expect(diagnostics.state).toHaveProperty("simulationLogs");
   });
 
-  it("retains only the most recent 500 request logs", async () => {
-    for (let index = 0; index < 510; index += 1) {
-      await fetch(`${origin}/missing?request=${index}`);
-    }
+  it("retains only the most recent 5,000 request logs", async ({ onTestFinished }) => {
+    const { port, simulationStore, ensureClose } = await createFoundationSimulationServer({
+      port: 0,
+    })().listen(0);
+    onTestFinished(() => ensureClose());
 
-    const response = await fetch(`${origin}/_simulation/state`);
+    const limit = 5_000;
+    const oldestTimestamp = Date.now() - limit;
+    const history = Object.fromEntries(
+      Array.from({ length: limit }, (_, index) => {
+        const timestamp = oldestTimestamp + index;
+        return [timestamp, { timestamp, level: "info" as const, message: "GET /missing" }];
+      }),
+    );
+    const { schema, store } = simulationStore;
+    await store.run(function* () {
+      yield* schema.update(schema.simulationLogs.set(history));
+    });
+
+    const response = await fetch(`http://127.0.0.1:${port}/_simulation/state`);
     const diagnostics = (await response.json()) as {
-      logs: Array<{ message: string; meta?: { query?: Record<string, unknown> } }>;
+      logs: Array<{ message: string }>;
       state: { simulationLogs: Record<string, unknown> };
     };
 
-    expect(diagnostics.logs.length).toBeLessThanOrEqual(500);
-    expect(Object.keys(diagnostics.state.simulationLogs).length).toBeLessThanOrEqual(500);
+    expect(diagnostics.logs).toHaveLength(limit);
+    expect(Object.keys(diagnostics.state.simulationLogs)).toHaveLength(limit);
+    expect(diagnostics.state.simulationLogs[oldestTimestamp]).toBeUndefined();
+    expect(diagnostics.state.simulationLogs[oldestTimestamp + 1]).toBeDefined();
     expect(diagnostics.logs.at(-1)?.message).toBe("GET /_simulation/state");
   });
 
