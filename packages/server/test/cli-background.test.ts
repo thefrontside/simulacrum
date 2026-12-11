@@ -378,6 +378,30 @@ it("starts the graph directly with the start subcommand", async () => {
   }
 });
 
+it("allocates ports only once when starting the graph directly", async () => {
+  const controlPort = await getAvailablePort();
+  const fixture = fileURLToPath(new URL("./fixtures/background-graph.ts", import.meta.url));
+  const graph = spawn(
+    process.execPath,
+    [fixture, "start", `fixture-allocated-control-port=${controlPort}`],
+    {
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  const graphExit = waitForExit(graph);
+
+  try {
+    await waitForHealth(controlPort);
+    const response = await fetch(`http://127.0.0.1:${controlPort}/stop`, { method: "POST" });
+    assert.strictEqual(response.status, 202);
+    const result = await graphExit;
+    assert.strictEqual(result.code, 0, result.stderr || result.stdout);
+  } finally {
+    if (graph.exitCode === null) graph.kill("SIGKILL");
+  }
+});
+
 it("reaps child simulators when a graph is hard-killed", async () => {
   const controlPort = await getAvailablePort();
   const fixture = fileURLToPath(new URL("./fixtures/reaper-graph.ts", import.meta.url));

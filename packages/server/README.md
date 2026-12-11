@@ -321,7 +321,7 @@ const baseURL = `http://127.0.0.1:${apiPorts[0]}`;
 const readyURL = `http://127.0.0.1:${controlPort}/ready`;
 ```
 
-An allocator can return the port table directly or return a promise. With an async allocator, use `const ports = await graph.allocatePorts()`. The allocator receives `{ cwd, services }`. Ideally, write the allocator as a pure function so the same inputs always produce the same assignments. This will allow running the function multiple times for more advanced startup sequences, e.g. when using Playwright and you want the option to dynamically target and reuse an existing, running simulation graph.
+An allocator receives `{ cwd, services }` and can return the port table directly or return a promise. With an async allocator, use `const ports = await graph.allocatePorts()`. The allocator you pass should be pure to compute the same assignments from the same inputs so a separate process, such as Playwright, can find an existing graph. CLI commands such as `--status`, `--restart`, and `--stop` run in separate processes and recompute the control port. Keep `simulacrum[0]` stable and nonzero for the same checkout.
 
 Custom Effection operations can read their assigned ports with `yield* ServicePorts.get()` and use them to configure processes they launch.
 
@@ -405,7 +405,7 @@ When you call `useServiceGraph(...)` you may pass an optional `globalData` objec
 - Discovery: the gateway registers its listening port on the graph `status` map under the key `"simulacrum"`.
 - Service integration: when starting child simulations via `useSimulation` or `simulationCLI`, the runner passes the gateway port to the child so it can fetch `globalData` during startup.
 
-If you set `controlPort`, this runtime service becomes a stable recall point for the graph. That lets you start a graph in the background and reconnect to it later through the same local port.
+A stable control port lets CLI commands reconnect to a background graph. When you allocate the port dynamically, use the same port across invocations as described in [ports and allocatePorts](#ports-and-allocateports).
 
 ```ts
 const runner = useServiceGraph(
@@ -590,7 +590,7 @@ node ./service-graph.ts --stop
 
 - Foreground inherits stdio to print it to your terminal; Ctrl+C requests `POST /stop` and waits for graceful shutdown before signaling the managed child as a fallback. `--background` runs a detached process and waits until all selected services report ready.
 - `--stop` sends `POST /stop` to the runtime service on the requested control port. It works for both foreground and background graphs.
-- An explicit `--control-port` overrides the allocated or configured port. With no configured `controlPort`, the CLI uses `43034` for managed launches and control commands. Use a nonzero allocation so `--status`, `--restart`, and `--stop` can find the running graph.
+- An explicit `--control-port` overrides the allocated or configured port. With no configured `controlPort`, the CLI uses `43034` for managed launches and control commands. For dynamically allocated ports, see [ports and allocatePorts](#ports-and-allocateports).
 - The `--background` mode polls the control plane's HTTP `GET /ready` endpoint internally. Each request waits up to 30 seconds, and the client retries after a 504 until its total startup wait expires.
 - `--startup-timeout` sets the total background CLI wait in milliseconds and defaults to `120000`. `simulationCLI` also accepts `startupTimeout` in its options. If it expires, the CLI requests graceful graph shutdown, waits for the shared grace period, then escalates if needed before reporting the timeout.
 

@@ -7,6 +7,7 @@ const allocationFlag = "fixture-allocated-control-port=";
 const allocatedControlPort = process.argv
   .find((arg) => arg.startsWith(allocationFlag))
   ?.slice(allocationFlag.length);
+let allocations = 0;
 
 export const services = useServiceGraph(
   {},
@@ -20,6 +21,7 @@ export const services = useServiceGraph(
       : {
           controlPort: 0,
           async allocatePorts() {
+            if (++allocations > 1) throw new Error("the allocator ran twice in one process");
             return { simulacrum: [Number(allocatedControlPort)] };
           },
         }),

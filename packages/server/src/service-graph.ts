@@ -18,7 +18,7 @@ import type { ServiceInfo, ServiceStatusRecord } from "./service-status.ts";
 export type { ServiceInfo } from "./service-status.ts";
 import { selectServices, startupOrderDependencies } from "./select-services.ts";
 import { consumeGraphLauncher } from "./launch-metadata.ts";
-import { GraphLauncher } from "./service-graph-context.ts";
+import { GraphLauncher, GraphStartupPorts } from "./service-graph-context.ts";
 import { createPortAllocator, resolvePortAllocation, ServicePorts } from "./service-ports.ts";
 import type {
   AllocatePorts,
@@ -159,7 +159,10 @@ export function useServiceGraph<
       : { ...services, simulacrum: { ports: [preferredControlPort] } },
     options?.allocatePorts,
   );
-  const runGraph = (subset?: Array<keyof S>, runOptions?: ServiceGraphRunOptions) => {
+  const runGraph = (
+    subset?: Array<keyof S>,
+    runOptions?: ServiceGraphRunOptions & { [GraphStartupPorts]?: GraphPorts | undefined },
+  ) => {
     return resource<ServiceGraph<S>>(function* (provide) {
       yield* GraphLauncher.set(consumeGraphLauncher());
 
@@ -177,7 +180,8 @@ export function useServiceGraph<
       });
       const selection = selectServices(services, subset, effectiveRunOptions.exclude);
       const effectiveServices = selection.services;
-      const ports = yield* resolvePortAllocation(allocatePorts);
+      const ports =
+        runOptions?.[GraphStartupPorts] ?? (yield* resolvePortAllocation(allocatePorts));
       const controlPort =
         runOptions?.controlPort ??
         (preferredControlPort === undefined ? undefined : ports.simulacrum[0]);
