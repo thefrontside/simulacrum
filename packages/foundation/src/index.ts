@@ -8,6 +8,7 @@ import type {
 import type { Server, IncomingMessage, ServerResponse } from "node:http";
 import { fdir } from "fdir";
 import fs from "node:fs";
+import { once } from "node:events";
 import path from "node:path";
 import { defu } from "defu";
 import { OpenAPIBackend } from "openapi-backend";
@@ -411,12 +412,20 @@ export function createFoundationSimulationServer<
           // but also set a callback, then they may pass the first arg as undefined
           listenArgs[0] = port;
         }
-        const server = genericAppServer.listen(...listenArgs);
+        const server = genericAppServer;
+        const callback = listenArgs.at(-1);
+        // Give each attempt its own listener so cleanup only removes that attempt's callback.
+        const onListening = typeof callback === "function" ? callback.bind(server) : undefined;
+        if (onListening) listenArgs[listenArgs.length - 1] = onListening;
 
-        if (!server.listening) {
-          await new Promise<void>((resolve) => {
-            server.once("listening", resolve);
-          });
+        try {
+          server.listen(...listenArgs);
+          if (!server.listening) {
+            await once(server, "listening");
+          }
+        } catch (error) {
+          if (onListening) server.off("listening", onListening);
+          throw error;
         }
 
         const address = server.address();

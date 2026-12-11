@@ -3,6 +3,12 @@ import { fileURLToPath } from "node:url";
 import { simulationCLI } from "../../src/cli.ts";
 import { useServiceGraph } from "../../src/service-graph.ts";
 
+const allocationFlag = "fixture-allocated-control-port=";
+const allocatedControlPort = process.argv
+  .find((arg) => arg.startsWith(allocationFlag))
+  ?.slice(allocationFlag.length);
+let allocations = 0;
+
 export const services = useServiceGraph(
   {},
   {
@@ -10,6 +16,15 @@ export const services = useServiceGraph(
     ...(process.env.SIMULACRUM_TEST_GRAPH_CONTROL_PORT
       ? { controlPort: Number(process.env.SIMULACRUM_TEST_GRAPH_CONTROL_PORT) }
       : {}),
+    ...(allocatedControlPort === undefined
+      ? {}
+      : {
+          controlPort: 0,
+          async allocatePorts() {
+            if (++allocations > 1) throw new Error("the allocator ran twice in one process");
+            return { simulacrum: [Number(allocatedControlPort)] };
+          },
+        }),
   },
 );
 

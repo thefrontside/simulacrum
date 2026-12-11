@@ -25,6 +25,8 @@ import type {
 import { Debugging, logger } from "./logging.ts";
 import { GRAPH_LAUNCHER_ENV, type ProcessCommand } from "./launch-metadata.ts";
 import { DEFAULT_PROCESS_SHUTDOWN_GRACE } from "./reaper.ts";
+import { resolvePortAllocation, type GraphPorts } from "./service-ports.ts";
+import { GraphStartupPorts } from "./service-graph-context.ts";
 
 export const DEFAULT_CONTROL_PORT = 43034;
 export const DEFAULT_STARTUP_TIMEOUT = 120_000;
@@ -402,8 +404,17 @@ export function* simulationCLIOp<S extends Record<string, ServiceDefinition<stri
     if (!Number.isSafeInteger(startupTimeout) || startupTimeout < 0) {
       throw new Error(`invalid startup timeout '${startupTimeout}'`);
     }
-    const controlPort =
-      requestedControlPort ?? serviceGraph.options?.controlPort ?? DEFAULT_CONTROL_PORT;
+    const configuredControlPort = serviceGraph.options?.controlPort;
+    let controlPort = requestedControlPort ?? configuredControlPort ?? DEFAULT_CONTROL_PORT;
+    let allocatedPorts: GraphPorts | undefined;
+    if (
+      requestedControlPort === undefined &&
+      configuredControlPort !== undefined &&
+      serviceGraph.options?.allocatePorts
+    ) {
+      allocatedPorts = yield* resolvePortAllocation(serviceGraph.allocatePorts);
+      controlPort = allocatedPorts.simulacrum?.[0] ?? controlPort;
+    }
     yield* useAttributes({
       name: "cli",
       subset: subset ? subset.join(", ") : "",
@@ -421,7 +432,7 @@ export function* simulationCLIOp<S extends Record<string, ServiceDefinition<stri
 
     const runOptions: ServiceGraphRunOptions = {
       watch: !!values.watch,
-      controlPort: requestedControlPort,
+      controlPort: configuredControlPort === undefined ? requestedControlPort : controlPort,
       exclude: excluded,
     };
     if (values["watch-debounce"]) {
@@ -515,10 +526,12 @@ export function* simulationCLIOp<S extends Record<string, ServiceDefinition<stri
     // Start the graph and fetch the provided info
     // subset is a string array from CLI; cast to service key array for strict runner
     const stopRequested = withResolvers<void>("wait for a stop request from the runtime service");
-    yield* serviceGraph(subset as unknown as Array<keyof S>, {
+    const startupOptions = {
       ...runOptions,
+      [GraphStartupPorts]: allocatedPorts,
       requestStop: () => stopRequested.resolve(),
-    });
+    };
+    yield* serviceGraph(subset as unknown as Array<keyof S>, startupOptions);
 
     yield* stopRequested.operation;
   } finally {
