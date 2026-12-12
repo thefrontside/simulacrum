@@ -2,37 +2,39 @@ import {
   createFoundationSimulationServer,
   type FoundationSimulator,
 } from "@simulacrum/foundation-simulator";
+import type { Router } from "express";
+import { setTimeout } from "node:timers/promises";
 
-/*
-  Helper to create a basic foundation simulation server with a configurable
-  start delay to simulate slow startups. You would export your simulator
-  more directly instead of wrapping it like this in a real project.
-*/
-export function simulation(
-  port: number = 3301,
-  startDelay: number = 10,
-): (initData?: unknown) => FoundationSimulator<any> {
-  return (initData?: unknown) => {
-    const factory = createFoundationSimulationServer({
-      port,
-      extendRouter(router) {
-        router.get("/status", (_req, res) => {
-          res.status(200).send("ok");
-        });
-        router.get("/init-data", (_req, res) => {
-          res.status(200).json({ data: initData ?? null });
-        });
-      },
-    })();
+export function simulation(startDelay = 10): (initData?: unknown) => FoundationSimulator<object> {
+  return (initData?: unknown) =>
+    withStartupDelay(
+      createFoundationSimulationServer({
+        port: 0,
+        extendRouter: (router) => addExampleRoutes(router, initData),
+      })(),
+      startDelay,
+    );
+}
 
-    return {
-      async listen(...args: Parameters<FoundationSimulator<any>["listen"]>): Promise<any> {
-        if (startDelay > 0) {
-          await new Promise((resolve) => setTimeout(resolve, startDelay));
-        }
-        // delegate to underlying factory listen
-        return factory.listen(...args);
-      },
-    };
+export function addExampleRoutes(router: Router, initData: unknown) {
+  router.get("/status", (_req, res) => {
+    res.status(200).send("ok");
+  });
+  router.get("/init-data", (_req, res) => {
+    res.status(200).json({ data: initData ?? null });
+  });
+}
+
+export function withStartupDelay<T>(
+  simulator: FoundationSimulator<T>,
+  startDelay: number,
+): FoundationSimulator<T> {
+  if (startDelay <= 0) return simulator;
+
+  return {
+    async listen(...args) {
+      await setTimeout(startDelay);
+      return simulator.listen(...args);
+    },
   };
 }

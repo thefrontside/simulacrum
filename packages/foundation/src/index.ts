@@ -43,6 +43,7 @@ import { apiProxy } from "./middleware/proxy.ts";
 import { delayMiddleware } from "./middleware/delay.ts";
 import { generateRoutesHTML } from "./routeTemplate.ts";
 import { createAppServer } from "./server.ts";
+import { attachDiagnosticEvents } from "./diagnostic-events.ts";
 import { sleep, type AnyState, type IdProp } from "starfx";
 export { foundationCLI, foundationCLIOptions, runFoundationCLI } from "./cli.ts";
 
@@ -370,7 +371,7 @@ export function createFoundationSimulationServer<
         res.status(200).send(generateRoutesHTML(routes, logs));
       }
     });
-    app.post(simulationContextPage, (req, res) => {
+    app.post("/_simulation", (req, res) => {
       const formValue = req.body;
       const entries = {} as Record<string, Partial<SimulationRoute>>;
       for (let [key, value] of Object.entries(formValue)) {
@@ -383,6 +384,18 @@ export function createFoundationSimulationServer<
       );
       res.redirect(simulationContextPage);
     });
+
+    function simulationDiagnostics() {
+      return {
+        type: "snapshot",
+        state: simulationStore.store.getState(),
+      };
+    }
+
+    app.get("/_simulation/state", (_req, res) => {
+      res.status(200).json(simulationDiagnostics());
+    });
+
     // if no extendRouter routes or openapi routes handle this, return 404
     app.all("/{*splat}", (_req, res) => res.status(404).json({ error: "not found" }));
 
@@ -399,6 +412,11 @@ export function createFoundationSimulationServer<
       });
 
     const genericAppServer = createAppServer(app, protocol);
+    const closeDiagnosticEvents = attachDiagnosticEvents(
+      genericAppServer,
+      simulationStore.store.subscribe,
+      simulationDiagnostics,
+    );
 
     return {
       listen: async (...listenArgs: Parameters<typeof genericAppServer.listen> | undefined[]) => {
@@ -435,6 +453,7 @@ export function createFoundationSimulationServer<
             address && typeof address !== "string" && "port" in address ? address.port : undefined,
           simulationStore,
           ensureClose: async () => {
+            closeDiagnosticEvents();
             await new Promise<void>((resolve) => {
               server.once("close", resolve);
               server.closeIdleConnections();

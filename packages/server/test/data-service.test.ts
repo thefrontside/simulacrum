@@ -1,8 +1,12 @@
 import { it } from "node:test";
 import assert from "node:assert";
 import { createServer } from "node:net";
+import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { resource, run, spawn, suspend, until } from "effection";
 import { daemon, exec } from "@effectionx/process";
+import { WebSocket } from "ws";
 import { useServiceGraph } from "../src/service-graph.ts";
 import { useSimulation } from "../src/simulation.ts";
 import { useService } from "../src/service.ts";
@@ -45,6 +49,151 @@ it("starts data service and serves configured data", async () => {
     const res = yield* until(fetch(`http://127.0.0.1:${port}/data`));
     const json = yield* until(res.json());
     assert.deepStrictEqual(json, { a: 1, nested: { b: 2 } });
+  });
+});
+
+it("serves a dashboard and its assets without replacing the data endpoints", async () => {
+  const dashboard = new URL("../example/dashboard/", import.meta.url);
+  const expected = readFileSync(new URL("index.html", dashboard));
+  const expectedScript = readFileSync(new URL("assets/status.js", dashboard), "utf8");
+  const globalData = { mode: "test" };
+  const allocatedPort = await getAvailablePort();
+
+  await run(function* () {
+    const runner = useServiceGraph({}, { globalData });
+    const defaultGraph = yield* runner();
+    const defaultPort = defaultGraph.status.get("simulacrum")?.port;
+    const defaultPage = yield* until(fetch(`http://127.0.0.1:${defaultPort}/`));
+    assert.deepStrictEqual(yield* until(defaultPage.json()), globalData);
+
+    const customGraph = yield* useServiceGraph(
+      {},
+      { globalData, controlPort: 1, allocatePorts: () => ({ simulacrum: [allocatedPort] }) },
+    )(undefined, { dashboard });
+    const customPort = customGraph.status.get("simulacrum")?.port;
+    assert.strictEqual(customPort, allocatedPort);
+    const origin = `http://127.0.0.1:${customPort}`;
+    const customPage = yield* until(fetch(`${origin}/`));
+    assert.strictEqual(customPage.status, 200);
+    assert.strictEqual(customPage.headers.get("content-type"), "text/html; charset=utf-8");
+    assert.deepStrictEqual(Buffer.from(yield* until(customPage.arrayBuffer())), expected);
+
+    const navigation = { headers: { accept: "text/html,application/xhtml+xml,*/*;q=0.8" } };
+    const deepLink = yield* until(fetch(`${origin}/some/nested/view?filter=ready`, navigation));
+    assert.strictEqual(deepLink.status, 200);
+    assert.strictEqual(deepLink.headers.get("content-type"), "text/html; charset=utf-8");
+    assert.deepStrictEqual(Buffer.from(yield* until(deepLink.arrayBuffer())), expected);
+    const samePathFromApiClient = yield* until(fetch(`${origin}/some/nested/view`));
+    assert.strictEqual(samePathFromApiClient.status, 404);
+
+    const head = yield* until(fetch(`${origin}/`, { method: "HEAD" }));
+    assert.strictEqual(head.headers.get("content-length"), String(expected.length));
+    assert.strictEqual(yield* until(head.text()), "");
+
+    const script = yield* until(fetch(`${origin}/assets/status.js`));
+    assert.strictEqual(script.headers.get("content-type"), "text/javascript; charset=utf-8");
+    assert.strictEqual(yield* until(script.text()), expectedScript);
+    const missingScript = yield* until(fetch(`${origin}/assets/unknown.js`, navigation));
+    assert.strictEqual(missingScript.status, 404);
+    const missingData = yield* until(fetch(`${origin}/data/unknown`, navigation));
+    assert.strictEqual(missingData.status, 404);
+    const eventsWithoutUpgrade = yield* until(fetch(`${origin}/events`, navigation));
+    assert.strictEqual(eventsWithoutUpgrade.status, 404);
+
+    const data = yield* until(fetch(`${origin}/data`));
+    assert.deepStrictEqual(yield* until(data.json()), globalData);
+    const status = yield* until(fetch(`${origin}/status`));
+    assert.strictEqual(status.status, 200);
+    const sibling = yield* until(fetch(`${origin}/simulation-graph.ts`));
+    assert.strictEqual(sibling.status, 404);
+  });
+});
+
+it("keeps control-plane routes ahead of static files", async (t) => {
+  const fixture = mkdtempDisposableSync(join(tmpdir(), "simulacrum-dashboard-"));
+  t.after(() => fixture.remove());
+  const dashboard = join(fixture.path, "dashboard");
+  mkdirSync(dashboard);
+  writeFileSync(join(dashboard, "index.html"), "<h1>Dashboard</h1>");
+  writeFileSync(join(dashboard, "status"), "static status");
+  await run(function* () {
+    const graph = yield* useServiceGraph({}, { dashboard })();
+    const origin = `http://127.0.0.1:${graph.status.get("simulacrum")?.port}`;
+    const status = yield* until(fetch(`${origin}/status`));
+    assert.strictEqual(status.headers.get("content-type"), "application/json");
+  });
+});
+
+it("streams an initial control-plane snapshot over the events WebSocket", async () => {
+  await run(function* () {
+    const graph = yield* useServiceGraph(
+      {
+        root: {
+          operation: resource<void>(function* (provide) {
+            yield* provide(undefined);
+            yield* suspend();
+          }),
+        },
+        probe: {
+          dependsOn: { startup: ["root"], waitFor: ["root"], restart: ["root"] },
+          operation: resource<void>(function* (provide) {
+            yield* provide(undefined);
+            yield* suspend();
+          }),
+        },
+      },
+      { globalData: { mode: "test" } },
+    )();
+    const port = graph.status.get("simulacrum")?.port;
+    assert.strictEqual(typeof port, "number");
+
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/events`);
+    try {
+      const initialMessage = new Promise<unknown>((resolve, reject) => {
+        socket.once("message", (message) => resolve(JSON.parse(message.toString())));
+        socket.once("error", reject);
+      });
+      const snapshot = (yield* until(initialMessage)) as {
+        type: string;
+        data: Record<string, unknown>;
+        status: {
+          services: Record<string, { state: string }>;
+          dependencies: Record<string, unknown>;
+        };
+      };
+
+      assert.strictEqual(snapshot.type, "snapshot");
+      assert.deepStrictEqual(snapshot.data, { mode: "test" });
+      assert.strictEqual(snapshot.status.services.simulacrum?.state, "ready");
+      assert.strictEqual(snapshot.status.services.probe?.state, "ready");
+      assert.deepStrictEqual(snapshot.status.dependencies.probe, {
+        startup: ["root"],
+        waitFor: ["root"],
+        restart: ["root"],
+      });
+
+      const pushedUpdate = new Promise<{ status: { services: Record<string, { state: string }> } }>(
+        (resolve) => {
+          socket.on("message", (message) => {
+            const update = JSON.parse(message.toString()) as {
+              status: { services: Record<string, { state: string }> };
+            };
+            if (update.status.services.probe?.state !== "ready") resolve(update);
+          });
+        },
+      );
+      graph.status.get("probe")?.running.resolve();
+      const update = yield* until(pushedUpdate);
+      assert.notStrictEqual(update.status.services.probe?.state, "ready");
+
+      const refreshMessage = new Promise<unknown>((resolve) => {
+        socket.once("message", (message) => resolve(JSON.parse(message.toString())));
+      });
+      socket.send(JSON.stringify({ type: "refresh" }));
+      assert.strictEqual(((yield* until(refreshMessage)) as { type: string }).type, "snapshot");
+    } finally {
+      socket.close();
+    }
   });
 });
 

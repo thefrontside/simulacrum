@@ -63,6 +63,7 @@ export type ServiceGraph<S extends ServiceMap> = {
 export type ServiceGraphStatus = {
   cwd: string;
   services: Record<string, ServiceInfo>;
+  dependencies: Record<string, NonNullable<ServiceDefinition<string>["dependsOn"]>>;
 };
 
 export type ServiceStatus = Pick<
@@ -74,6 +75,7 @@ export type ServiceGraphRunOptions = {
   watch?: boolean;
   watchDebounce?: number;
   controlPort?: number | undefined;
+  dashboard?: string | URL | undefined;
   exclude?: string[] | undefined;
   requestStop?: (() => void) | undefined;
   requestRestart?: ((service?: string) => void) | undefined;
@@ -88,6 +90,7 @@ export type ServiceGraphOptions<
   watchDebounce?: number;
   controlPort?: number;
   allocatePorts?: AllocatePorts<A, R>;
+  dashboard?: string | URL;
 };
 
 export type ServiceGraphRunner<
@@ -169,6 +172,7 @@ export function useServiceGraph<
       const effectiveRunOptions = {
         watch: runOptions?.watch ?? options?.watch,
         watchDebounce: runOptions?.watchDebounce ?? options?.watchDebounce,
+        dashboard: runOptions?.dashboard ?? options?.dashboard,
         exclude: runOptions?.exclude,
         requestStop: runOptions?.requestStop,
       };
@@ -214,7 +218,13 @@ export function useServiceGraph<
       const controlPlane = yield* useControlPlane({
         data: options?.globalData ?? {},
         port: controlPort,
+        dashboard: effectiveRunOptions.dashboard,
         services: Object.keys(effectiveServices),
+        dependencies: Object.fromEntries(
+          Object.entries(effectiveServices).flatMap(([name, definition]) =>
+            definition.dependsOn ? [[name, definition.dependsOn]] : [],
+          ),
+        ),
         requestStop: effectiveRunOptions.requestStop,
         requestRestart,
       });

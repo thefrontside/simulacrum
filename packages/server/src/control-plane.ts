@@ -6,6 +6,7 @@ import {
   resource,
   sleep,
   spawn,
+  until,
   type Operation,
   type Subscription,
   type WithResolvers,
@@ -19,6 +20,8 @@ import { useAttributes } from "./logging.ts";
 import { createServer } from "node:http";
 import { logger } from "./logging.ts";
 import type { Server, ServerResponse } from "node:http";
+import express, { type RequestHandler } from "express";
+import { WebSocketServer, WebSocket } from "ws";
 import { type ProcessReaperClient, useProcessReaper } from "./reaper.ts";
 import {
   ServiceStatusRecord,
@@ -27,6 +30,8 @@ import {
   type ServiceState,
 } from "./service-status.ts";
 import { GraphLauncher } from "./service-graph-context.ts";
+import type { ServiceGraphStatus } from "./service-graph.ts";
+import { createDashboard } from "./dashboard.ts";
 
 export type { ServiceInfo, ServiceState } from "./service-status.ts";
 export type ControlPlaneServiceInfo = ServiceInfo;
@@ -34,7 +39,9 @@ export type ControlPlaneServiceInfo = ServiceInfo;
 export type ControlPlaneOptions = {
   data?: Record<string, unknown>;
   port?: number | undefined;
+  dashboard?: string | URL | undefined;
   services?: readonly string[];
+  dependencies?: ServiceGraphStatus["dependencies"];
   requestStop?: (() => void) | undefined;
   requestRestart?: ((service?: string) => void) | undefined;
 };
@@ -90,6 +97,8 @@ function* close(server: Server): Operation<void> {
 type ControlPlaneServerOptions = {
   data: Record<string, unknown>;
   port: number | undefined;
+  dashboard: RequestHandler | undefined;
+  dependencies: ServiceGraphStatus["dependencies"];
   services: Map<string, ServiceStatusRecord>;
   requestStop?: (() => void) | undefined;
   requestRestart?: ((service?: string) => void) | undefined;
@@ -101,6 +110,15 @@ type TrackedProcess = {
 };
 
 const READINESS_REQUEST_TIMEOUT = 30_000;
+const controlPlaneRoutes = new Set([
+  "data",
+  "events",
+  "health",
+  "ready",
+  "restart",
+  "status",
+  "stop",
+]);
 
 function useControlPlaneServer(
   options: ControlPlaneServerOptions,
@@ -112,6 +130,25 @@ function useControlPlaneServer(
       ServerResponse,
       { done: WithResolvers<void>; onClose: () => void }
     >();
+    const webSockets = new WebSocketServer({ noServer: true });
+
+    function currentStatus() {
+      return {
+        cwd: process.cwd(),
+        dependencies: options.dependencies,
+        services: Object.fromEntries(
+          Array.from(options.services, ([name, status]) => [name, status.snapshot()]),
+        ),
+      };
+    }
+
+    function sendSnapshot(socket: WebSocket) {
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.send(
+          JSON.stringify({ type: "snapshot", data: options.data, status: currentStatus() }),
+        );
+      }
+    }
 
     function respondToReadyWaiter(
       res: ServerResponse,
@@ -149,6 +186,7 @@ function useControlPlaneServer(
     }
 
     function notifyServiceChange() {
+      for (const socket of webSockets.clients) sendSnapshot(socket);
       const readiness = currentReadiness();
       if (!readiness) return;
       for (const res of readinessWaiters.keys()) {
@@ -195,12 +233,16 @@ function useControlPlaneServer(
       void task.catch((error) => console.error("control plane readiness wait failed:", error));
     }
 
-    const server = createServer((req, res) => {
+    const app = express().disable("x-powered-by");
+    app.use((req, res, next) => {
       try {
         const url = new URL(req.url ?? "", `http://127.0.0.1`);
         const pathname = url.pathname;
 
-        if (req.method === "GET" && (pathname === "/data" || pathname === "/")) {
+        if (
+          req.method === "GET" &&
+          (pathname === "/data" || (pathname === "/" && !options.dashboard))
+        ) {
           const body = JSON.stringify(options.data);
           res.writeHead(200, {
             "content-type": "application/json",
@@ -250,13 +292,7 @@ function useControlPlaneServer(
         }
 
         if (req.method === "GET" && pathname === "/status") {
-          const services = Object.fromEntries(
-            Array.from(options.services, ([name, status]) => [name, status.snapshot()]),
-          );
-          const body = JSON.stringify({
-            cwd: process.cwd(),
-            services,
-          });
+          const body = JSON.stringify(currentStatus());
           res.writeHead(200, {
             "content-type": "application/json",
             "content-length": String(Buffer.byteLength(body)),
@@ -306,17 +342,75 @@ function useControlPlaneServer(
           res.end(body);
           return;
         }
-
-        res.writeHead(404, { "content-type": "text/plain" });
-        res.end("not found");
       } catch (error) {
         res.writeHead(500, { "content-type": "text/plain" });
         res.end(String(error));
+        return;
       }
+      next();
+    });
+    if (options.dashboard) app.use(options.dashboard);
+    app.use((_req, res) => {
+      res.writeHead(404, { "content-type": "text/plain" });
+      res.end("not found");
+    });
+
+    const server = createServer(app);
+    server.on("upgrade", (request, socket, head) => {
+      let pathname: string;
+      try {
+        pathname = new URL(request.url ?? "", "http://127.0.0.1").pathname;
+      } catch {
+        socket.destroy();
+        return;
+      }
+
+      if (pathname !== "/events") {
+        socket.destroy();
+        return;
+      }
+
+      const origin = request.headers.origin;
+      if (origin) {
+        try {
+          const originHost = new URL(origin).hostname;
+          const requestHost = request.headers.host
+            ? new URL(`http://${request.headers.host}`).hostname
+            : undefined;
+          const isLoopback = (host: string | undefined) =>
+            host === "localhost" || host === "127.0.0.1" || host === "[::1]";
+          if (originHost !== requestHost && !(isLoopback(originHost) && isLoopback(requestHost))) {
+            socket.destroy();
+            return;
+          }
+        } catch {
+          socket.destroy();
+          return;
+        }
+      }
+
+      webSockets.handleUpgrade(request, socket, head, (client) => {
+        webSockets.emit("connection", client, request);
+        sendSnapshot(client);
+      });
+    });
+
+    webSockets.on("connection", (socket) => {
+      socket.on("message", (message) => {
+        try {
+          if ((JSON.parse(message.toString()) as { type?: string }).type === "refresh") {
+            sendSnapshot(socket);
+          }
+        } catch {
+          // Ignore malformed diagnostic messages.
+        }
+      });
     });
 
     yield* listen(server, options.port);
     yield* ensure(function* () {
+      for (const socket of webSockets.clients) socket.terminate();
+      webSockets.close();
       for (const res of readinessWaiters.keys()) {
         respondToReadyWaiter(res, 503, { ready: false, reason: "control plane is stopping" });
       }
@@ -345,6 +439,10 @@ function useControlPlaneServer(
 export function useControlPlane(options: ControlPlaneOptions = {}): Operation<ControlPlane> {
   return resource(function* (provide) {
     const data = options.data ?? {};
+    const dashboard =
+      options.dashboard === undefined
+        ? undefined
+        : yield* until(createDashboard(options.dashboard, controlPlaneRoutes));
     const reaper: ProcessReaperClient = yield* useProcessReaper();
     const launcher = yield* GraphLauncher.get();
     const services = new Map<string, ServiceStatusRecord>(
@@ -367,6 +465,8 @@ export function useControlPlane(options: ControlPlaneOptions = {}): Operation<Co
     const { port, notifyServiceChange } = yield* useControlPlaneServer({
       data,
       port: options.port,
+      dashboard,
+      dependencies: options.dependencies ?? {},
       services,
       requestStop: options.requestStop,
       requestRestart: options.requestRestart,

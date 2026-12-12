@@ -29,7 +29,7 @@ export const services = useServiceGraph(
       operation: useSimulation("sim-run-in-same-process", simulation),
     },
     sim3: {
-      operation: useService("arbitrary-child-process", "node --import tsx ./sim3.ts"),
+      operation: useService("arbitrary-child-process", "node ./sim3.ts"),
     },
   },
   { globalData: { hello: "world" } }, // passed readonly to each simulator
@@ -166,14 +166,14 @@ Define a service graph with a key and each service/simulator operation.
 ```ts
 const services = useServiceGraph({
   api: {
-    operation: useService("api", "node --import tsx ./api.ts"),
+    operation: useService("api", "node ./api.ts"),
   },
   auth: {
     operation: useSimulation("auth", "./auth-simulator.ts"),
   },
   app: {
     dependsOn: { startup: ["api", "auth"] as const },
-    operation: useService("app", "node --import tsx ./app.ts"),
+    operation: useService("app", "node ./app.ts"),
   },
 });
 ```
@@ -213,6 +213,7 @@ All fields are optional.
 | `watchDebounce` | `number`                             | Window in milliseconds for coalescing repeated file changes. Defaults to 250 ms.                                                                                      |
 | `controlPort`   | `number`                             | Preferred listening port for the graph's HTTP control plane. Included in port allocation under `simulacrum`.                                                          |
 | `allocatePorts` | Synchronous or asynchronous function | Receives `GraphPortInfo` and any optional caller arguments. Returns a table of port numbers by service name. See [ports and allocatePorts](#ports-and-allocateports). |
+| `dashboard`     | `string \| URL`                      | Local directory containing `index.html` and static assets. See [Serving your own dashboard](#serving-your-own-dashboard).                                             |
 
 ###### Returns
 
@@ -240,6 +241,7 @@ type ServiceGraphRunOptions = {
   watch?: boolean;
   watchDebounce?: number;
   controlPort?: number;
+  dashboard?: string | URL;
   exclude?: string[];
 };
 
@@ -249,6 +251,20 @@ const graph = yield * runner(["api"], { controlPort: 4310 });
 File watching: pass `options.watch = true` and `options.watchDebounce` to enable watching and restart propagation across dependents. This is enabled through the CLI helper.
 Pass `runner(..., { controlPort })` to override the control port for a single run.
 Exclude services: pass `runner(undefined, { exclude: ["worker"] })` or combine it with a subset to skip named services and automatically prune dependents that no longer have their startup requirements.
+
+#### Serving your own dashboard
+
+Point `dashboard` at a local directory containing `index.html`, such as your frontend's build output:
+
+```ts
+export const services = useServiceGraph(servicesMap, {
+  dashboard: new URL("./dist/", import.meta.url),
+});
+```
+
+The control plane serves `index.html` at `/` and files such as `assets/app.js` at their corresponding URLs. Built-in control-plane endpoints take precedence. For browser navigation to a client-side route with no matching file, the server returns `index.html` so direct links and refreshes work. Missing file URLs still return 404. Build the dashboard with its assets rooted at `/` so they load from deep links. Express follows symlinks in the dashboard directory, so the directory and its links should point only to files intended to be served. A string path is relative to the working directory unless absolute. You can also set `dashboard` in the runner options. Without `dashboard`, `/` currently returns the same JSON as `/data`.
+
+The page can read `/data` for shared data and `/status` for the current service states, ports, and dependencies. The `/events` WebSocket sends `{ type: "snapshot", data, status }` on connect and after service status changes. Each Foundation simulator exposes its own store state, routes, and request logs at `/_simulation/state` or as live snapshots over `/_simulation/events` on its reported port. See [`example/dashboard`](example/dashboard/) for a page that uses the live graph.
 
 Each item in the `ServicesMap` passed as the first argument to `useServiceGraph` is a `ServiceDefinition`.
 
@@ -523,7 +539,7 @@ operation: useSimulation("service-key-for-logs", "./simulator/my-simulator.js");
 ```
 
 > [!WARNING]
-> TypeScript child modules rely on your runtime setup supporting them, for example via `tsx`. JavaScript modules work as-is.
+> TypeScript child modules require a runtime with built-in TypeScript support, such as Node.js 24 or newer. JavaScript modules work as-is.
 
 #### About `@simulacrum/foundation-simulator`
 
@@ -594,7 +610,7 @@ node ./service-graph.ts --stop
 - The `--background` mode polls the control plane's HTTP `GET /ready` endpoint internally. Each request waits up to 30 seconds, and the client retries after a 504 until its total startup wait expires.
 - `--startup-timeout` sets the total background CLI wait in milliseconds and defaults to `120000`. `simulationCLI` also accepts `startupTimeout` in its options. If it expires, the CLI requests graceful graph shutdown, waits for the shared grace period, then escalates if needed before reporting the timeout.
 
-The control plane's `/health` endpoint reports whether its HTTP server is running. `/status` returns an immediate service-state snapshot, including the command and arguments for services that launch a process. When a tracked process exits, its service reports `lastExit` with the observed exit code and/or signal; graph-requested restarts may also include `requestedSignal`. The `simulacrum` service also reports the graph's `launcher` command; this can differ from its `command` when a wrapper such as `unshare` or `tini` is used, see below.
+The control plane's `/health` endpoint reports whether its HTTP server is running. `/status` returns an immediate service-state snapshot, including configured `startup`, `waitFor`, and `restart` dependencies and the command and arguments for services that launch a process. The `/events` WebSocket includes the same dependency map in its snapshots. When a tracked process exits, its service reports `lastExit` with the observed exit code and/or signal; graph-requested restarts may also include `requestedSignal`. The `simulacrum` service also reports the graph's `launcher` command; this can differ from its `command` when a wrapper such as `unshare` or `tini` is used, see below.
 
 ##### Custom graph launcher
 
