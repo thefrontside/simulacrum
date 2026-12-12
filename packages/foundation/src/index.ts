@@ -6,7 +6,6 @@ import type {
   NextFunction as ExpressNextFunction,
 } from "express";
 import type { Server, IncomingMessage, ServerResponse } from "node:http";
-import { WebSocket, WebSocketServer } from "ws";
 import { fdir } from "fdir";
 import fs from "node:fs";
 import { once } from "node:events";
@@ -44,6 +43,7 @@ import { apiProxy } from "./middleware/proxy.ts";
 import { delayMiddleware } from "./middleware/delay.ts";
 import { generateRoutesHTML } from "./routeTemplate.ts";
 import { createAppServer } from "./server.ts";
+import { attachDiagnosticEvents } from "./diagnostic-events.ts";
 import { sleep, type AnyState, type IdProp } from "starfx";
 export { foundationCLI, foundationCLIOptions, runFoundationCLI } from "./cli.ts";
 
@@ -386,12 +386,9 @@ export function createFoundationSimulationServer<
     });
 
     function simulationDiagnostics() {
-      const state = simulationStore.store.getState();
       return {
         type: "snapshot",
-        state,
-        routes: simulationStore.schema.simulationRoutes.selectTableAsList(state),
-        logs: simulationStore.schema.simulationLogs.selectTableAsList(state),
+        state: simulationStore.store.getState(),
       };
     }
 
@@ -415,65 +412,11 @@ export function createFoundationSimulationServer<
       });
 
     const genericAppServer = createAppServer(app, protocol);
-    const webSocketServer = new WebSocketServer({ noServer: true });
-    genericAppServer.on("upgrade", (request, socket, head) => {
-      let pathname: string;
-      try {
-        pathname = new URL(request.url ?? "", "http://127.0.0.1").pathname;
-      } catch {
-        socket.destroy();
-        return;
-      }
-
-      if (pathname !== "/_simulation/events") {
-        socket.destroy();
-        return;
-      }
-
-      const origin = request.headers.origin;
-      if (origin) {
-        try {
-          const originHost = new URL(origin).hostname;
-          const requestHost = request.headers.host
-            ? new URL(`http://${request.headers.host}`).hostname
-            : undefined;
-          if (originHost !== requestHost) {
-            socket.destroy();
-            return;
-          }
-        } catch {
-          socket.destroy();
-          return;
-        }
-      }
-
-      webSocketServer.handleUpgrade(request, socket, head, (client) => {
-        webSocketServer.emit("connection", client, request);
-      });
-    });
-
-    webSocketServer.on("connection", (socket) => {
-      const sendSnapshot = () => {
-        if (socket.readyState !== WebSocket.OPEN) return;
-        try {
-          socket.send(JSON.stringify(simulationDiagnostics()));
-        } catch {
-          socket.close(1011, "could not serialize simulation state");
-        }
-      };
-      const unsubscribe = simulationStore.store.subscribe(sendSnapshot);
-      socket.on("close", unsubscribe);
-      socket.on("message", (message) => {
-        try {
-          if ((JSON.parse(message.toString()) as { type?: string }).type === "refresh") {
-            sendSnapshot();
-          }
-        } catch {
-          // Ignore malformed diagnostic messages.
-        }
-      });
-      sendSnapshot();
-    });
+    const closeDiagnosticEvents = attachDiagnosticEvents(
+      genericAppServer,
+      simulationStore.store.subscribe,
+      simulationDiagnostics,
+    );
 
     return {
       listen: async (...listenArgs: Parameters<typeof genericAppServer.listen> | undefined[]) => {
@@ -510,8 +453,7 @@ export function createFoundationSimulationServer<
             address && typeof address !== "string" && "port" in address ? address.port : undefined,
           simulationStore,
           ensureClose: async () => {
-            for (const socket of webSocketServer.clients) socket.terminate();
-            webSocketServer.close();
+            closeDiagnosticEvents();
             await new Promise<void>((resolve) => {
               server.once("close", resolve);
               server.closeIdleConnections();

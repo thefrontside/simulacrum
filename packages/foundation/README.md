@@ -47,7 +47,7 @@ This is a base simulator which wires together a few libraries to create a founda
 - [starfx](https://starfx.bower.sh/) for handling the simulation state and side-effects (such as firing off webhooks and inter-simulation communication)
   - [effection](https://frontside.com/effection) used internally in starfx to handle events, side-effects and communication through structured concurrency
 
-The Foundation simulator serves an HTML status page at `/` that lists routes and recent requests. If the simulated API already handles `/`, set `simulationContextPage` to another path. The form submits to `POST /_simulation` and redirects back to the status page. `GET /_simulation/state` returns the full store state with route and request-log lists. The `/_simulation/events` WebSocket sends the same snapshot on connect and pushes updates as the simulator state changes. Custom pages and local tools can use these endpoints directly.
+The Foundation simulator serves an HTML status page at `/` that lists routes and recent requests. If the simulated API already handles `/`, set `simulationContextPage` to another path. `GET /_simulation/state` returns `{ type: "snapshot", state }` with the full store state, including `state.simulationRoutes` and `state.simulationLogs`. The `/_simulation/events` WebSocket sends the same snapshot on connect and coalesces subsequent state changes into live updates. Custom pages and local tools can use these diagnostics endpoints directly.
 
 See the `./example` and `./tests` folders for integrated examples along with the API reference below. Additionally, other simulators within the monorepo and `@simulacrum` namespace are being built atop this foundation.
 
