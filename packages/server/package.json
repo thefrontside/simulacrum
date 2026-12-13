@@ -82,14 +82,14 @@
     "chokidar": "^5.0.0",
     "ctrlc-windows": "^2.2.0",
     "effection": "catalog:",
-    "express": "^5.3.0",
+    "express": "catalog:",
     "picomatch": "^4.0.4",
-    "ws": "^8.20.0"
+    "ws": "catalog:"
   },
   "devDependencies": {
     "@simulacrum/foundation-simulator": "workspace:^",
-    "@types/express": "^5.0.6",
+    "@types/express": "catalog:",
     "@types/picomatch": "^4.0.3",
-    "@types/ws": "^8.18.1"
+    "@types/ws": "catalog:"
   }
 }

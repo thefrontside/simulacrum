@@ -124,7 +124,7 @@ it("keeps control-plane routes ahead of static files", async (t) => {
   });
 });
 
-it("streams an initial control-plane snapshot over the events WebSocket", async () => {
+it("streams control-plane snapshots to a cross-origin events WebSocket client", async () => {
   await run(function* () {
     const graph = yield* useServiceGraph(
       {
@@ -147,7 +147,9 @@ it("streams an initial control-plane snapshot over the events WebSocket", async 
     const port = graph.status.get("simulacrum")?.port;
     assert.strictEqual(typeof port, "number");
 
-    const socket = new WebSocket(`ws://127.0.0.1:${port}/events`);
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/events`, {
+      origin: "https://example.com",
+    });
     try {
       const initialMessage = new Promise<unknown>((resolve, reject) => {
         socket.once("message", (message) => resolve(JSON.parse(message.toString())));

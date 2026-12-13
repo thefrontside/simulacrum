@@ -53,21 +53,7 @@ export function attachDiagnosticEvents(
       return;
     }
 
-    const { origin, host } = request.headers;
-    if (origin) {
-      const originHost = URL.parse(origin)?.hostname;
-      const requestHost = host ? URL.parse(`http://${host}`)?.hostname : undefined;
-      const isLoopback = (hostname: string | undefined) =>
-        hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
-      if (
-        !originHost ||
-        (originHost !== requestHost && !(isLoopback(originHost) && isLoopback(requestHost)))
-      ) {
-        socket.destroy();
-        return;
-      }
-    }
-
+    // Development dashboards may connect from any origin.
     webSockets.handleUpgrade(request, socket, head, onConnection);
   });
 

@@ -95,9 +95,7 @@ describe("foundation diagnostics", () => {
   });
 
   it("coalesces request log and route count updates into one live snapshot", async () => {
-    const socket = new WebSocket(`${origin.replace(/^http/, "ws")}/_simulation/events`, {
-      origin: "http://localhost:43034",
-    });
+    const socket = new WebSocket(`${origin.replace(/^http/, "ws")}/_simulation/events`);
     try {
       const [initial] = await once(socket, "message");
       expect(JSON.parse(initial.toString()).type).toBe("snapshot");
@@ -118,12 +116,13 @@ describe("foundation diagnostics", () => {
     }
   });
 
-  it("rejects a diagnostics connection from an unrelated browser origin", async () => {
+  it("accepts diagnostics connections from a different browser origin", async () => {
     const socket = new WebSocket(`${origin.replace(/^http/, "ws")}/_simulation/events`, {
       origin: "https://example.com",
     });
     try {
-      await expect(once(socket, "open")).rejects.toThrow();
+      const [data] = await once(socket, "message");
+      expect(JSON.parse(data.toString()).type).toBe("snapshot");
     } finally {
       socket.close();
     }

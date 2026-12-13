@@ -370,25 +370,7 @@ function useControlPlaneServer(
         return;
       }
 
-      const origin = request.headers.origin;
-      if (origin) {
-        try {
-          const originHost = new URL(origin).hostname;
-          const requestHost = request.headers.host
-            ? new URL(`http://${request.headers.host}`).hostname
-            : undefined;
-          const isLoopback = (host: string | undefined) =>
-            host === "localhost" || host === "127.0.0.1" || host === "[::1]";
-          if (originHost !== requestHost && !(isLoopback(originHost) && isLoopback(requestHost))) {
-            socket.destroy();
-            return;
-          }
-        } catch {
-          socket.destroy();
-          return;
-        }
-      }
-
+      // Development dashboards may connect from any origin.
       webSockets.handleUpgrade(request, socket, head, (client) => {
         webSockets.emit("connection", client, request);
         sendSnapshot(client);
