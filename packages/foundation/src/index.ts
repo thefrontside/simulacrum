@@ -6,6 +6,7 @@ import type {
   NextFunction as ExpressNextFunction,
 } from "express";
 import type { Server, IncomingMessage, ServerResponse } from "node:http";
+import { Socket } from "node:net";
 import { fdir } from "fdir";
 import fs from "node:fs";
 import { once } from "node:events";
@@ -43,9 +44,13 @@ import { apiProxy } from "./middleware/proxy.ts";
 import { delayMiddleware } from "./middleware/delay.ts";
 import { generateRoutesHTML } from "./routeTemplate.ts";
 import { createAppServer } from "./server.ts";
-import { attachDiagnosticEvents } from "./diagnostic-events.ts";
+import { createDiagnosticEvents } from "./diagnostic-events.ts";
 import { sleep, type AnyState, type IdProp } from "starfx";
 export { foundationCLI, foundationCLIOptions, runFoundationCLI } from "./cli.ts";
+
+function isSimulationPath(pathname: string | undefined) {
+  return /^\/_simulation(?:\/|$)/i.test(pathname ?? "");
+}
 
 // for use in the OpenAPI handler functions
 type SimulationHandlerFunctions = (
@@ -164,8 +169,12 @@ export function createFoundationSimulationServer<
   return () => {
     let app = express().disable("x-powered-by");
 
-    if (proxyAndSave) {
-      app.use(apiProxy(proxyAndSave));
+    const proxy = proxyAndSave ? apiProxy(proxyAndSave) : undefined;
+    if (proxy) {
+      app.use((req, res, next) => {
+        if (isSimulationPath(req.path)) return next();
+        return proxy(req, res, next);
+      });
     }
 
     app.use(cors());
@@ -412,11 +421,17 @@ export function createFoundationSimulationServer<
       });
 
     const genericAppServer = createAppServer(app, protocol);
-    const closeDiagnosticEvents = attachDiagnosticEvents(
-      genericAppServer,
-      simulationStore.store,
-      simulationDiagnostics,
-    );
+    const diagnosticEvents = createDiagnosticEvents(simulationStore.store, simulationDiagnostics);
+    genericAppServer.on("upgrade", (request, socket, head) => {
+      const pathname = URL.parse(request.url ?? "", "http://localhost")?.pathname;
+      if (pathname === "/_simulation/events") {
+        diagnosticEvents.upgrade(request, socket, head);
+      } else if (proxy && !isSimulationPath(pathname) && socket instanceof Socket) {
+        proxy.upgrade(request, socket, head);
+      } else if (genericAppServer.listenerCount("upgrade") === 1) {
+        socket.destroy();
+      }
+    });
 
     return {
       listen: async (...listenArgs: Parameters<typeof genericAppServer.listen> | undefined[]) => {
@@ -454,7 +469,7 @@ export function createFoundationSimulationServer<
           simulationStore,
           ensureClose: async () => {
             await Promise.all([
-              closeDiagnosticEvents(),
+              diagnosticEvents.close(),
               new Promise<void>((resolve) => {
                 server.once("close", resolve);
                 server.closeIdleConnections();

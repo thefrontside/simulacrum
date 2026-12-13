@@ -1,10 +1,20 @@
 import {
   createFoundationSimulationServer,
+  type AnyState,
   type FoundationSimulator,
 } from "@simulacrum/foundation-simulator";
 import { sleep, until, useAbortSignal } from "effection";
 import type { ServiceGraphStatus } from "../../../src/service-graph.ts";
 import { addExampleRoutes, withStartupDelay } from "../gen-sim-factory.ts";
+
+const MAX_EVENTS = 200;
+
+type DashboardEvent = {
+  timestamp: number;
+  direction: "in" | "out";
+  peer: string | number | undefined;
+  payload: unknown;
+};
 
 export function dashboardSimulation(
   name: string,
@@ -19,6 +29,16 @@ export function dashboardSimulation(
   } = {},
 ): (initData?: unknown) => FoundationSimulator<object> {
   return (initData?: unknown) => {
+    let nextEventId = 0;
+    function recordEvent(event: DashboardEvent) {
+      return (state: AnyState) => {
+        const events: Record<number, DashboardEvent> = state.events;
+        const id = ++nextEventId;
+        events[id] = event;
+        if (id > MAX_EVENTS) delete events[id - MAX_EVENTS];
+      };
+    }
+
     // useSimulation passes the control-plane port to module-path factories' child process.
     const controlPortIndex = process.argv.indexOf("--simulacrum-port", 2);
     const controlPort =
@@ -30,31 +50,21 @@ export function dashboardSimulation(
         schema: ({ slice }) => ({
           sent: slice.num(),
           received: slice.num(),
-          events: slice.table(),
+          events: slice.table<DashboardEvent>(),
         }),
       },
       extendRouter(router, simulationStore) {
         addExampleRoutes(router, initData);
         router.post("/api/receive", (req, res) => {
-          const timestamp = Date.now();
-          const eventIds = Object.keys(
-            simulationStore.schema.events.selectTable(simulationStore.store.getState()),
-          ).sort((left, right) => Number(left) - Number(right));
-          const expiredEventIds = eventIds.slice(0, Math.max(0, eventIds.length - 199));
           simulationStore.store.dispatch(
             simulationStore.actions.batchUpdater([
               simulationStore.schema.received.increment(),
-              simulationStore.schema.events.add({
-                [timestamp]: {
-                  timestamp,
-                  direction: "in",
-                  peer: req.body?.from,
-                  payload: req.body,
-                },
+              recordEvent({
+                timestamp: Date.now(),
+                direction: "in",
+                peer: req.body?.from,
+                payload: req.body,
               }),
-              ...(expiredEventIds.length
-                ? [simulationStore.schema.events.remove(expiredEventIds)]
-                : []),
             ]),
           );
           res.status(202).json({ received: true, simulator: name });
@@ -92,10 +102,6 @@ export function dashboardSimulation(
 
             sequence += 1;
             const timestamp = Date.now();
-            const eventIds = Object.keys(schema.events.selectTable(store.getState())).sort(
-              (left, right) => Number(left) - Number(right),
-            );
-            const expiredEventIds = eventIds.slice(0, Math.max(0, eventIds.length - 199));
             const payload = {
               from: name,
               sequence,
@@ -104,10 +110,7 @@ export function dashboardSimulation(
             // State updates and peer traffic are visible to simulator observers.
             yield* schema.update([
               schema.sent.increment(),
-              schema.events.add({
-                [timestamp]: { timestamp, direction: "out", peer: peerPort, payload },
-              }),
-              ...(expiredEventIds.length ? [schema.events.remove(expiredEventIds)] : []),
+              recordEvent({ timestamp, direction: "out", peer: peerPort, payload }),
             ]);
             try {
               yield* until(

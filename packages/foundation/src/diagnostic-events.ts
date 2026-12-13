@@ -1,11 +1,11 @@
-import type { Server } from "node:http";
+import type { IncomingMessage } from "node:http";
+import type { Duplex } from "node:stream";
 import { API_ACTION_PREFIX, sleep, takeLeading, type AnyState, type FxStore } from "starfx";
 import { WebSocket, WebSocketServer } from "ws";
 
 const SNAPSHOT_INTERVAL_MS = 100;
 
-export function attachDiagnosticEvents(
-  server: Server,
+export function createDiagnosticEvents(
   store: Pick<FxStore<AnyState>, "run">,
   getSnapshot: () => unknown,
 ) {
@@ -38,16 +38,10 @@ export function attachDiagnosticEvents(
     }));
   }
 
-  server.on("upgrade", (request, socket, head) => {
-    const pathname = URL.parse(request.url ?? "", "http://localhost")?.pathname;
-    if (pathname !== "/_simulation/events") {
-      if (server.listenerCount("upgrade") === 1) socket.destroy();
-      return;
-    }
-
+  function upgrade(request: IncomingMessage, socket: Duplex, head: Buffer) {
     // Development dashboards may connect from any origin.
     webSockets.handleUpgrade(request, socket, head, onConnection);
-  });
+  }
 
   function onConnection(socket: WebSocket) {
     socket.on("error", () => socket.terminate());
@@ -95,9 +89,11 @@ export function attachDiagnosticEvents(
     send(serializeSnapshot());
   }
 
-  return async () => {
+  async function close() {
     for (const socket of clients.keys()) socket.terminate();
     clients.clear();
     await stopBroadcast();
-  };
+  }
+
+  return { upgrade, close };
 }

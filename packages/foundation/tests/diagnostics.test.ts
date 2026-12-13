@@ -1,4 +1,6 @@
 import { once } from "node:events";
+import { createServer, type IncomingMessage } from "node:http";
+import type { Duplex } from "node:stream";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import {
@@ -14,6 +16,20 @@ type DiagnosticsSnapshot = {
     simulationRoutes: Record<string, SimulationRoute>;
   };
 };
+
+async function readWebSocketMessage(url: string) {
+  const socket = new WebSocket(url);
+  try {
+    const [data] = await once(socket, "message");
+    return data.toString();
+  } finally {
+    if (socket.readyState !== WebSocket.CLOSED) {
+      const closed = once(socket, "close");
+      socket.close();
+      await closed;
+    }
+  }
+}
 
 describe("foundation diagnostics", () => {
   let server: FoundationSimulatorListening<unknown>;
@@ -160,20 +176,77 @@ describe("foundation diagnostics", () => {
     expect(secondStopped).toHaveBeenCalledWith(expect.objectContaining({ message: "halted" }));
   });
 
-  it("lets an application WebSocket handler serve its own path", async ({ onTestFinished }) => {
-    const application = new WebSocketServer({ server: server.server, path: "/application-events" });
+  it("serves diagnostics alongside an application WebSocket handler", async ({
+    onTestFinished,
+  }) => {
+    const application = new WebSocketServer({ noServer: true });
+    function upgrade(request: IncomingMessage, socket: Duplex, head: Buffer) {
+      if (request.url !== "/application-events") return;
+      application.handleUpgrade(request, socket, head, (client) =>
+        client.send("application event"),
+      );
+    }
+    server.server.on("upgrade", upgrade);
     onTestFinished(() => {
+      server.server.off("upgrade", upgrade);
       for (const socket of application.clients) socket.terminate();
       application.close();
     });
-    application.on("connection", (socket) => socket.send("application event"));
 
-    const client = new WebSocket(`${origin.replace(/^http/, "ws")}/application-events`);
-    try {
-      const [data] = await once(client, "message");
-      expect(data.toString()).toBe("application event");
-    } finally {
-      client.close();
-    }
+    const wsOrigin = origin.replace(/^http/, "ws");
+    expect(await readWebSocketMessage(`${wsOrigin}/application-events`)).toBe("application event");
+    const snapshot = await readWebSocketMessage(`${wsOrigin}/_simulation/events`);
+    expect(JSON.parse(snapshot).type).toBe("snapshot");
+  });
+
+  it("keeps the /_simulation namespace local while proxying application WebSocket upgrades", async ({
+    onTestFinished,
+  }) => {
+    const upstream = createServer((_req, res) => res.writeHead(404).end());
+    const application = new WebSocketServer({ server: upstream });
+    application.on("connection", (socket, request) => socket.send(request.url ?? ""));
+    upstream.listen(0, "127.0.0.1");
+    await once(upstream, "listening");
+    onTestFinished(async () => {
+      for (const socket of application.clients) socket.terminate();
+      application.close();
+      const closed = once(upstream, "close");
+      upstream.close();
+      await closed;
+    });
+
+    const address = upstream.address();
+    if (!address || typeof address === "string") throw new Error("Expected an upstream TCP port");
+    const simulator = await createFoundationSimulationServer({
+      port: 0,
+      proxyAndSave: `http://127.0.0.1:${address.port}`,
+    })().listen(0);
+    onTestFinished(() => simulator.ensureClose());
+
+    const wsOrigin = `ws://127.0.0.1:${simulator.port}`;
+    expect(await readWebSocketMessage(`${wsOrigin}/_simulation-app?mode=dev`)).toBe(
+      "/_simulation-app?mode=dev",
+    );
+
+    const httpOrigin = `http://127.0.0.1:${simulator.port}`;
+    const response = await fetch(`${httpOrigin}/_simulation/state`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ type: "snapshot", state: {} });
+
+    const form = await fetch(`${httpOrigin}/_simulation`, {
+      method: "POST",
+      body: new URLSearchParams(),
+      redirect: "manual",
+    });
+    expect(form.status).toBe(302);
+    expect(form.headers.get("location")).toBe("/");
+
+    const missing = await fetch(`${httpOrigin}/_simulation/missing`);
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ error: "not found" });
+
+    const snapshot = await readWebSocketMessage(`${wsOrigin}/_simulation/events`);
+    expect(JSON.parse(snapshot).type).toBe("snapshot");
+    await expect(readWebSocketMessage(`${wsOrigin}/_simulation/missing`)).rejects.toThrow();
   });
 });
