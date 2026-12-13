@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import {
   createFoundationSimulationServer,
@@ -126,6 +126,38 @@ describe("foundation diagnostics", () => {
     } finally {
       socket.close();
     }
+  });
+
+  it("stops the store diagnostics task on disconnect and on simulator shutdown", async () => {
+    const { port, simulationStore, ensureClose } = await createFoundationSimulationServer({
+      port: 0,
+    })().listen(0);
+    const run = vi.spyOn(simulationStore.store, "run");
+    const firstStopped = vi.fn();
+    const secondStopped = vi.fn();
+
+    const url = `ws://127.0.0.1:${port}/_simulation/events`;
+    try {
+      const first = new WebSocket(url);
+      await once(first, "message");
+      expect(run).toHaveBeenCalledTimes(1);
+      void Promise.resolve(run.mock.results[0]?.value).then(firstStopped, firstStopped);
+
+      const closed = once(first, "close");
+      first.close();
+      await closed;
+      await vi.waitFor(() =>
+        expect(firstStopped).toHaveBeenCalledWith(expect.objectContaining({ message: "halted" })),
+      );
+
+      const reconnected = new WebSocket(url);
+      await once(reconnected, "message");
+      expect(run).toHaveBeenCalledTimes(2);
+      void Promise.resolve(run.mock.results[1]?.value).then(secondStopped, secondStopped);
+    } finally {
+      await ensureClose();
+    }
+    expect(secondStopped).toHaveBeenCalledWith(expect.objectContaining({ message: "halted" }));
   });
 
   it("lets an application WebSocket handler serve its own path", async ({ onTestFinished }) => {

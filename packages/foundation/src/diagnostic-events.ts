@@ -1,17 +1,17 @@
 import type { Server } from "node:http";
-import { createSignal, each, ensure, run, sleep } from "starfx";
+import { API_ACTION_PREFIX, sleep, takeLeading, type AnyState, type FxStore } from "starfx";
 import { WebSocket, WebSocketServer } from "ws";
 
 const SNAPSHOT_INTERVAL_MS = 100;
 
 export function attachDiagnosticEvents(
   server: Server,
-  subscribe: (onChange: () => void) => () => void,
+  store: Pick<FxStore<AnyState>, "run">,
   getSnapshot: () => unknown,
 ) {
   const webSockets = new WebSocketServer({ noServer: true, clientTracking: false });
   const clients = new Map<WebSocket, (payload: string | undefined) => void>();
-  let broadcastTask: ReturnType<typeof run<void>> | undefined;
+  let broadcast: { task: ReturnType<typeof store.run<void>>; stopping?: Promise<void> } | undefined;
 
   function serializeSnapshot() {
     try {
@@ -22,28 +22,20 @@ export function attachDiagnosticEvents(
   }
 
   function* broadcastSnapshots() {
-    const changes = createSignal<void>();
-    let scheduled = false;
-    yield* ensure(
-      subscribe(() => {
-        if (scheduled) return;
-        scheduled = true;
-        changes.send();
-      }),
-    );
-
-    for (const _ of yield* each(changes)) {
+    // StarFX dispatches this action on the same store after applying an update.
+    yield* takeLeading(`${API_ACTION_PREFIX}store`, function* sendLatestSnapshot() {
       yield* sleep(SNAPSHOT_INTERVAL_MS);
+      if (clients.size === 0) return;
       const payload = serializeSnapshot();
       for (const send of clients.values()) send(payload);
-      scheduled = false;
-      yield* each.next();
-    }
+    });
   }
 
   function stopBroadcast() {
-    void broadcastTask?.halt();
-    broadcastTask = undefined;
+    if (!broadcast) return;
+    return (broadcast.stopping ??= Promise.resolve(broadcast.task.halt()).finally(() => {
+      broadcast = clients.size > 0 ? { task: store.run(broadcastSnapshots) } : undefined;
+    }));
   }
 
   server.on("upgrade", (request, socket, head) => {
@@ -58,6 +50,7 @@ export function attachDiagnosticEvents(
   });
 
   function onConnection(socket: WebSocket) {
+    socket.on("error", () => socket.terminate());
     let sending = false;
     let pending: string | undefined;
 
@@ -82,10 +75,13 @@ export function attachDiagnosticEvents(
     }
 
     clients.set(socket, send);
-    broadcastTask ??= run(broadcastSnapshots);
+    broadcast ??= { task: store.run(broadcastSnapshots) };
     socket.on("close", () => {
-      clients.delete(socket);
-      if (clients.size === 0) stopBroadcast();
+      if (clients.delete(socket) && clients.size === 0) {
+        void stopBroadcast()?.catch((error) =>
+          console.error("Could not stop diagnostics broadcast:", error),
+        );
+      }
     });
     socket.on("message", (message) => {
       try {
@@ -99,8 +95,9 @@ export function attachDiagnosticEvents(
     send(serializeSnapshot());
   }
 
-  return () => {
-    stopBroadcast();
+  return async () => {
     for (const socket of clients.keys()) socket.terminate();
+    clients.clear();
+    await stopBroadcast();
   };
 }

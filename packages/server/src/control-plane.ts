@@ -378,6 +378,7 @@ function useControlPlaneServer(
     });
 
     webSockets.on("connection", (socket) => {
+      socket.on("error", () => socket.terminate());
       socket.on("message", (message) => {
         try {
           if ((JSON.parse(message.toString()) as { type?: string }).type === "refresh") {

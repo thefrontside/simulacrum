@@ -414,7 +414,7 @@ export function createFoundationSimulationServer<
     const genericAppServer = createAppServer(app, protocol);
     const closeDiagnosticEvents = attachDiagnosticEvents(
       genericAppServer,
-      simulationStore.store.subscribe,
+      simulationStore.store,
       simulationDiagnostics,
     );
 
@@ -453,13 +453,15 @@ export function createFoundationSimulationServer<
             address && typeof address !== "string" && "port" in address ? address.port : undefined,
           simulationStore,
           ensureClose: async () => {
-            closeDiagnosticEvents();
-            await new Promise<void>((resolve) => {
-              server.once("close", resolve);
-              server.closeIdleConnections();
-              server.closeAllConnections();
-              server.close();
-            });
+            await Promise.all([
+              closeDiagnosticEvents(),
+              new Promise<void>((resolve) => {
+                server.once("close", resolve);
+                server.closeIdleConnections();
+                server.closeAllConnections();
+                server.close();
+              }),
+            ]);
             // it takes a bit to close the server, but there is not a method
             //  that will cleanly await that process
             await new Promise((resolve) => setTimeout(resolve, 20));
