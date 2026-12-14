@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import { createServer, type IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
+import { ActionContext } from "starfx";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import {
@@ -144,11 +145,14 @@ describe("foundation diagnostics", () => {
     }
   });
 
-  it("stops the store diagnostics task on disconnect and on simulator shutdown", async () => {
+  it("reuses one diagnostics subscription and stops the task on disconnect and shutdown", async () => {
     const { port, simulationStore, ensureClose } = await createFoundationSimulationServer({
       port: 0,
     })().listen(0);
-    const run = vi.spyOn(simulationStore.store, "run");
+    const { schema, store } = simulationStore;
+    const scope = store.getScope();
+    const subscribe = vi.spyOn(scope.expect(ActionContext), Symbol.iterator);
+    const run = vi.spyOn(store, "run");
     const firstStopped = vi.fn();
     const secondStopped = vi.fn();
 
@@ -158,6 +162,19 @@ describe("foundation diagnostics", () => {
       await once(first, "message");
       expect(run).toHaveBeenCalledTimes(1);
       void Promise.resolve(run.mock.results[0]?.value).then(firstStopped, firstStopped);
+
+      for (const timestamp of [1, 2]) {
+        const broadcast = once(first, "message");
+        await scope.run(function* () {
+          yield* schema.update(
+            schema.simulationLogs.add({
+              [timestamp]: { timestamp, level: "info", message: `Log ${timestamp}` },
+            }),
+          );
+        });
+        await broadcast;
+      }
+      expect(subscribe).toHaveBeenCalledTimes(1);
 
       const closed = once(first, "close");
       first.close();

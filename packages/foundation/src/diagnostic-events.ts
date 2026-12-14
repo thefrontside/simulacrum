@@ -1,6 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
-import { API_ACTION_PREFIX, sleep, takeLeading, type AnyState, type FxStore } from "starfx";
+import { API_ACTION_PREFIX, sleep, takeEvery, type AnyState, type FxStore } from "starfx";
 import { WebSocket, WebSocketServer } from "ws";
 
 const SNAPSHOT_INTERVAL_MS = 100;
@@ -22,9 +22,13 @@ export function createDiagnosticEvents(
   }
 
   function* broadcastSnapshots() {
+    let scheduled = false;
     // StarFX dispatches this action on the same store after applying an update.
-    yield* takeLeading(`${API_ACTION_PREFIX}store`, function* sendLatestSnapshot() {
+    yield* takeEvery(`${API_ACTION_PREFIX}store`, function* sendLatestSnapshot() {
+      if (scheduled) return;
+      scheduled = true;
       yield* sleep(SNAPSHOT_INTERVAL_MS);
+      scheduled = false;
       if (clients.size === 0) return;
       const payload = serializeSnapshot();
       for (const send of clients.values()) send(payload);
