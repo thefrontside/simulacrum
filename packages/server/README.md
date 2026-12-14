@@ -604,7 +604,7 @@ node ./service-graph.ts --stop --control-port 4310
 node ./service-graph.ts --stop
 ```
 
-- Foreground inherits stdio to print it to your terminal; Ctrl+C requests `POST /stop` and waits for graceful shutdown before signaling the managed child as a fallback. `--background` runs a detached process and waits until all selected services report ready.
+- Foreground inherits stdio to print it to your terminal. On POSIX, the managed graph runs in its own process group so the launcher handles terminal Ctrl+C. The launcher requests `POST /stop` and waits for graceful shutdown before signaling the managed child as a fallback. `--background` runs a detached process and waits until all selected services report ready.
 - `--stop` sends `POST /stop` to the runtime service on the requested control port. It works for both foreground and background graphs.
 - An explicit `--control-port` overrides the allocated or configured port. With no configured `controlPort`, the CLI uses `43034` for managed launches and control commands. For dynamically allocated ports, see [ports and allocatePorts](#ports-and-allocateports).
 - The `--background` mode polls the control plane's HTTP `GET /ready` endpoint internally. Each request waits up to 30 seconds, and the client retries after a 504 until its total startup wait expires.

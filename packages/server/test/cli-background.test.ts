@@ -318,11 +318,68 @@ it("forwards foreground launcher termination to the managed graph", async () => 
   }
 });
 
-it("gracefully shuts down a foreground graph on Ctrl+C", async () => {
+for (const state of ["starting", "ready"]) {
+  it(`gracefully shuts down a foreground graph on Ctrl+C while the service is ${state}`, async () => {
+    const controlPort = await getAvailablePort();
+    const fixture = fileURLToPath(new URL("./fixtures/reaper-graph.ts", import.meta.url));
+    const windows = process.platform === "win32";
+    const graph = spawn(process.execPath, [fixture, "--control-port", String(controlPort)], {
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+      detached: !windows,
+      env: {
+        ...process.env,
+        SIMULACRUM_TEST_STARTUP_DELAY_MS: state === "starting" ? "60000" : "0",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    try {
+      await waitForHealth(controlPort);
+      const status = await waitForStatus(
+        controlPort,
+        (value) =>
+          value.services?.child?.state === state && typeof value.services.child.pid === "number",
+      );
+      const childPid = status.services?.child?.pid;
+      const managedPid = status.services?.simulacrum?.pid;
+      assert.ok(typeof childPid === "number");
+      assert.ok(typeof managedPid === "number");
+
+      const graphExit = waitForExit(graph);
+      assert.ok(typeof graph.pid === "number");
+      let processGroupError: unknown;
+      if (windows) {
+        ctrlc(graph.pid);
+      } else {
+        try {
+          // A graph in its own group can be addressed by its negative PID.
+          process.kill(-managedPid, 0);
+        } catch (error) {
+          processGroupError = error;
+        }
+        // Deliver the same process-group signal a terminal sends on Ctrl+C.
+        process.kill(-graph.pid, "SIGINT");
+      }
+      const result = await graphExit;
+      assert.strictEqual(result.code, 130, result.stderr || result.stdout);
+      await waitForPidExit(managedPid);
+      await waitForPidExit(childPid);
+      await run(function* () {
+        yield* waitForFetchClosed(`http://127.0.0.1:${controlPort}/health`, 5000);
+      });
+      assert.ifError(processGroupError);
+    } finally {
+      if (graph.exitCode === null) graph.kill("SIGKILL");
+    }
+  });
+}
+
+it("stops a graph started directly while its service is still starting", async () => {
   const controlPort = await getAvailablePort();
   const fixture = fileURLToPath(new URL("./fixtures/reaper-graph.ts", import.meta.url));
-  const graph = spawn(process.execPath, [fixture, "--control-port", String(controlPort)], {
+  const graph = spawn(process.execPath, [fixture, "start", "--control-port", String(controlPort)], {
     cwd: fileURLToPath(new URL("..", import.meta.url)),
+    env: { ...process.env, SIMULACRUM_TEST_STARTUP_DELAY_MS: "60000" },
     stdio: ["ignore", "pipe", "pipe"],
   });
 
@@ -330,49 +387,55 @@ it("gracefully shuts down a foreground graph on Ctrl+C", async () => {
     await waitForHealth(controlPort);
     const status = await waitForStatus(
       controlPort,
-      (value) => typeof value.services?.child?.pid === "number",
+      (payload) =>
+        payload.services?.child?.state === "starting" &&
+        typeof payload.services.child.pid === "number",
     );
+    assert.strictEqual(status.services?.simulacrum?.pid, graph.pid);
     const childPid = status.services?.child?.pid;
     assert.ok(typeof childPid === "number");
 
     const graphExit = waitForExit(graph);
-    if (process.platform === "win32") {
-      assert.ok(typeof graph.pid === "number");
-      ctrlc(graph.pid);
-    } else {
-      graph.kill("SIGINT");
-    }
-    const result = await graphExit;
-    assert.strictEqual(result.code, 130, result.stderr || result.stdout);
+    const response = await fetch(`http://127.0.0.1:${controlPort}/stop`, { method: "POST" });
+    assert.strictEqual(response.status, 202);
     await waitForPidExit(childPid);
-    await run(function* () {
-      yield* waitForFetchClosed(`http://127.0.0.1:${controlPort}/health`, 5000);
-    });
+    const result = await graphExit;
+    assert.strictEqual(result.code, 0, result.stderr || result.stdout);
   } finally {
     if (graph.exitCode === null) graph.kill("SIGKILL");
   }
 });
 
-it("starts the graph directly with the start subcommand", async () => {
+it("shuts down the enclosing main when simulationCLIOp receives a stop request", async () => {
   const controlPort = await getAvailablePort();
-  const fixture = fileURLToPath(new URL("./fixtures/background-graph.ts", import.meta.url));
-  const graph = spawn(process.execPath, [fixture, "start", "--control-port", String(controlPort)], {
-    cwd: fileURLToPath(new URL("..", import.meta.url)),
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const script = `
+    import { main } from "effection";
+    import { simulationCLIOp } from "./src/cli.ts";
+    import { services } from "./test/fixtures/background-graph.ts";
+
+    await main(function* () {
+      yield* simulationCLIOp(services);
+      console.error("main continued after the stop request");
+    });
+  `;
+  const graph = spawn(
+    process.execPath,
+    ["-", "start", "--debug", "--control-port", String(controlPort)],
+    {
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+      stdio: ["pipe", "pipe", "pipe"],
+    },
+  );
+  const graphExit = waitForExit(graph);
+  graph.stdin.end(script);
 
   try {
     await waitForHealth(controlPort);
-    const status = await waitForStatus(
-      controlPort,
-      (payload) => payload.services?.simulacrum?.state === "ready",
-    );
-    assert.strictEqual(status.services?.simulacrum?.pid, graph.pid);
-
     const response = await fetch(`http://127.0.0.1:${controlPort}/stop`, { method: "POST" });
     assert.strictEqual(response.status, 202);
-    const result = await waitForExit(graph);
+    const result = await graphExit;
     assert.strictEqual(result.code, 0, result.stderr || result.stdout);
+    assert.doesNotMatch(result.stderr, /main continued after the stop request/);
   } finally {
     if (graph.exitCode === null) graph.kill("SIGKILL");
   }

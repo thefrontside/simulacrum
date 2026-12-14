@@ -3,18 +3,19 @@ import {
   main,
   call,
   ensure,
+  exit,
   race,
   sleep,
+  suspend,
   until,
   useAbortSignal,
-  withResolvers,
+  useScope,
   type Operation,
   type Subscription,
 } from "effection";
 import { timebox } from "@effectionx/timebox";
-import { spawn as spawnProcess, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { on } from "@effectionx/node/events";
-import { ctrlc } from "ctrlc-windows";
 import { useAttributes } from "./logging.ts";
 import type {
   ServiceDefinition,
@@ -23,28 +24,15 @@ import type {
   ServiceGraphStatus,
 } from "./service-graph.ts";
 import { Debugging, logger } from "./logging.ts";
-import { GRAPH_LAUNCHER_ENV, type ProcessCommand } from "./launch-metadata.ts";
+import { launchGraphProcess, signalGraphProcess, type GraphLaunchHook } from "./graph-process.ts";
 import { DEFAULT_PROCESS_SHUTDOWN_GRACE } from "./reaper.ts";
 import { resolvePortAllocation, type GraphPorts } from "./service-ports.ts";
 import { GraphStartupPorts } from "./service-graph-context.ts";
 
+export type { GraphLaunchHook, GraphLaunchRequest } from "./graph-process.ts";
+
 export const DEFAULT_CONTROL_PORT = 43034;
 export const DEFAULT_STARTUP_TIMEOUT = 120_000;
-
-export type GraphLaunchRequest = {
-  command: string;
-  args: string[];
-  mode: "foreground" | "background";
-  cwd: string;
-  env: NodeJS.ProcessEnv;
-  detached: boolean;
-  stdio: "inherit" | "ignore";
-};
-
-export type GraphLaunchHook = (
-  request: GraphLaunchRequest,
-  launchDefault: (request: GraphLaunchRequest) => ChildProcess,
-) => ChildProcess;
 
 export type SimulationCLIOptions = {
   launchGraph?: GraphLaunchHook;
@@ -90,59 +78,6 @@ function parseStartupTimeout(value: string | undefined): number | undefined {
   return timeout;
 }
 
-function launchGraphProcess(
-  mode: GraphLaunchRequest["mode"],
-  launchGraph?: GraphLaunchHook,
-  controlPort = DEFAULT_CONTROL_PORT,
-): ChildProcess {
-  const args = process.argv.slice(1);
-  const childArgs: string[] = [];
-  for (let index = 0; index < args.length; index++) {
-    const arg = args[index];
-    if (arg === "--background") continue;
-    if (arg === "--startup-timeout") {
-      index++;
-      continue;
-    }
-    if (arg.startsWith("--startup-timeout=")) continue;
-    childArgs.push(arg);
-  }
-  childArgs.splice(1, 0, "start");
-  if (!childArgs.some((arg) => arg === "--control-port" || arg.startsWith("--control-port="))) {
-    childArgs.push("--control-port", String(controlPort));
-  }
-
-  const request: GraphLaunchRequest = {
-    command: process.execPath,
-    args: [...process.execArgv, ...childArgs],
-    mode,
-    cwd: process.cwd(),
-    env: process.env,
-    detached: mode === "background",
-    stdio: mode === "background" ? "ignore" : "inherit",
-  };
-
-  const launchDefault = (next: GraphLaunchRequest) => {
-    const env: NodeJS.ProcessEnv = {
-      ...next.env,
-      [GRAPH_LAUNCHER_ENV]: JSON.stringify({
-        executable: next.command,
-        arguments: next.args,
-      } satisfies ProcessCommand),
-    };
-
-    return spawnProcess(next.command, next.args, {
-      cwd: next.cwd,
-      env,
-      detached: next.detached,
-      stdio: next.stdio,
-    });
-  };
-  const child = launchGraph ? launchGraph(request, launchDefault) : launchDefault(request);
-  if (mode === "background") child.unref();
-  return child;
-}
-
 function* waitForControlService(controlPort: number, startupTimeout: number) {
   const result = yield* timebox(startupTimeout, function* () {
     const signal = yield* useAbortSignal();
@@ -173,33 +108,6 @@ function* waitForControlService(controlPort: number, startupTimeout: number) {
       `background graph on port ${controlPort} did not become ready within ${startupTimeout}ms`,
     );
   }
-}
-
-function signalManagedChild(child: ChildProcess, signal: NodeJS.Signals, processGroup: boolean) {
-  if (child.pid === undefined) return;
-
-  if (process.platform === "win32") {
-    if (signal === "SIGINT") {
-      try {
-        ctrlc(child.pid);
-        return;
-      } catch {
-        // Fall back to ChildProcess signaling if console Ctrl+C is unavailable.
-      }
-    }
-    child.kill(signal);
-    return;
-  }
-
-  if (processGroup) {
-    try {
-      process.kill(-child.pid, signal);
-      return;
-    } catch {
-      // Fall back to the direct child if it does not own a separate group.
-    }
-  }
-  child.kill(signal);
 }
 
 function* requestGraphStop(controlPort: number): Operation<boolean> {
@@ -234,7 +142,7 @@ function* waitForChildExit(
   ]);
 }
 
-function* stopManagedChild(child: ChildProcess, controlPort: number, processGroup: boolean) {
+function* stopManagedChild(child: ChildProcess, controlPort: number) {
   if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
 
   const exits = yield* on<[number | null, NodeJS.Signals | null]>(child, "exit");
@@ -243,11 +151,11 @@ function* stopManagedChild(child: ChildProcess, controlPort: number, processGrou
     return;
   }
 
-  signalManagedChild(child, process.platform === "win32" ? "SIGINT" : "SIGTERM", processGroup);
+  signalGraphProcess(child, "terminate");
   if (yield* waitForChildExit(child, exits, DEFAULT_PROCESS_SHUTDOWN_GRACE)) return;
 
   if (child.exitCode === null && child.signalCode === null) {
-    signalManagedChild(child, "SIGKILL", processGroup);
+    signalGraphProcess(child, "kill");
     if (child.exitCode === null && child.signalCode === null) yield* nextEvent(exits);
   }
 }
@@ -260,7 +168,7 @@ function* waitForBackgroundGraph(controlPort: number, child: ChildProcess, start
   yield* ensure(function* () {
     if (ready) return;
     try {
-      yield* stopManagedChild(child, controlPort, true);
+      yield* stopManagedChild(child, controlPort);
     } catch {
       // Preserve the startup failure while making a best-effort shutdown.
     }
@@ -287,7 +195,7 @@ function* waitForForegroundGraph(child: ChildProcess, controlPort: number) {
   const errors = yield* on<[Error]>(child, "error");
 
   yield* ensure(function* () {
-    yield* stopManagedChild(child, controlPort, false);
+    yield* stopManagedChild(child, controlPort);
   });
 
   const outcome = yield* race([
@@ -354,195 +262,190 @@ export function* simulationCLIOp<S extends Record<string, ServiceDefinition<stri
   serviceGraph: ServiceGraphRunner<S>,
   options: SimulationCLIOptions = {},
 ) {
-  try {
-    const { values, positionals } = parseArgs({
-      options: {
-        services: { type: "string", short: "s" },
-        "exclude-services": { type: "string" },
-        debug: { type: "boolean", short: "d", default: false },
-        help: { type: "boolean", short: "h" },
-        watch: { type: "boolean" },
-        "watch-debounce": { type: "string" },
-        "startup-timeout": { type: "string" },
-        background: { type: "boolean" },
-        stop: { type: "boolean" },
-        restart: { type: "boolean" },
-        status: { type: "boolean" },
-        "restart-service": { type: "string" },
-        "control-port": { type: "string" },
-      },
-      allowPositionals: true,
-      allowNegative: true,
-      allowUnknown: true,
-    });
+  yield* ensure(() => logger.debug("simulationCLI finally"));
 
-    function* printUsage() {
-      process.stdout.write(
-        `Usage: cli [-s|--services serviceName] [--exclude-services serviceName] [--watch] [--watch-debounce ms] [--startup-timeout ms] [--background --control-port port] [--stop --control-port port] [--restart --restart-service serviceName]`,
+  const { values, positionals } = parseArgs({
+    options: {
+      services: { type: "string", short: "s" },
+      "exclude-services": { type: "string" },
+      debug: { type: "boolean", short: "d", default: false },
+      help: { type: "boolean", short: "h" },
+      watch: { type: "boolean" },
+      "watch-debounce": { type: "string" },
+      "startup-timeout": { type: "string" },
+      background: { type: "boolean" },
+      stop: { type: "boolean" },
+      restart: { type: "boolean" },
+      status: { type: "boolean" },
+      "restart-service": { type: "string" },
+      "control-port": { type: "string" },
+    },
+    allowPositionals: true,
+    allowNegative: true,
+    allowUnknown: true,
+  });
+
+  function* printUsage() {
+    process.stdout.write(
+      `Usage: cli [-s|--services serviceName] [--exclude-services serviceName] [--watch] [--watch-debounce ms] [--startup-timeout ms] [--background --control-port port] [--stop --control-port port] [--restart --restart-service serviceName]`,
+    );
+  }
+
+  if (values.help) {
+    return yield* printUsage();
+  }
+
+  if (values.restart && values.stop) {
+    throw new Error("--restart and --stop cannot be used together");
+  }
+
+  if (values.restart && values.background) {
+    throw new Error("--restart and --background cannot be used together");
+  }
+
+  const subset = parseServiceList(values.services as string | undefined);
+  const excluded = parseServiceList(values["exclude-services"] as string | undefined);
+  const requestedControlPort = parseControlPort(values["control-port"] as string | undefined);
+  const startupTimeout =
+    parseStartupTimeout(values["startup-timeout"] as string | undefined) ??
+    options.startupTimeout ??
+    DEFAULT_STARTUP_TIMEOUT;
+  if (!Number.isSafeInteger(startupTimeout) || startupTimeout < 0) {
+    throw new Error(`invalid startup timeout '${startupTimeout}'`);
+  }
+  const configuredControlPort = serviceGraph.options?.controlPort;
+  let controlPort = requestedControlPort ?? configuredControlPort ?? DEFAULT_CONTROL_PORT;
+  let allocatedPorts: GraphPorts | undefined;
+  if (
+    requestedControlPort === undefined &&
+    configuredControlPort !== undefined &&
+    serviceGraph.options?.allocatePorts
+  ) {
+    allocatedPorts = yield* resolvePortAllocation(serviceGraph.allocatePorts);
+    controlPort = allocatedPorts.simulacrum?.[0] ?? controlPort;
+  }
+  yield* useAttributes({
+    name: "cli",
+    subset: subset ? subset.join(", ") : "",
+    excludedServices: excluded ? excluded.join(", ") : "",
+    watch: String(!!values.watch),
+    watchDebounce: String(values["watch-debounce"] ?? ""),
+    startupTimeout: String(startupTimeout),
+    debug: String(!!values.debug),
+    background: String(!!values.background),
+    stop: String(!!values.stop),
+    restart: String(!!values.restart),
+    restartService: String(values["restart-service"] ?? ""),
+    controlPort: String(controlPort ?? ""),
+  });
+
+  const runOptions: ServiceGraphRunOptions = {
+    watch: !!values.watch,
+    controlPort: configuredControlPort === undefined ? requestedControlPort : controlPort,
+    exclude: excluded,
+  };
+  if (values["watch-debounce"]) {
+    runOptions.watchDebounce = Number(values["watch-debounce"]);
+  }
+
+  yield* Debugging.set(values.debug);
+
+  if (values.stop) {
+    const response = yield* until(
+      fetch(`http://127.0.0.1:${controlPort}/stop`, { method: "POST" }),
+    );
+    if (!response.ok) {
+      throw new Error(`failed to stop background graph on port ${controlPort}: ${response.status}`);
+    }
+    return;
+  }
+
+  if (values.status) {
+    const backgroundControlPort = controlPort ?? DEFAULT_CONTROL_PORT;
+    const url = new URL(`http://127.0.0.1:${backgroundControlPort}/status`);
+    const response = yield* until(fetch(url.toString(), { method: "GET" }));
+    if (!response.ok) {
+      throw new Error(
+        `failed to fetch status of background graph on port ${backgroundControlPort}: ${response.status}`,
       );
     }
-
-    if (values.help) {
-      return yield* printUsage();
-    }
-
-    if (values.restart && values.stop) {
-      throw new Error("--restart and --stop cannot be used together");
-    }
-
-    if (values.restart && values.background) {
-      throw new Error("--restart and --background cannot be used together");
-    }
-
-    const subset = parseServiceList(values.services as string | undefined);
-    const excluded = parseServiceList(values["exclude-services"] as string | undefined);
-    const requestedControlPort = parseControlPort(values["control-port"] as string | undefined);
-    const startupTimeout =
-      parseStartupTimeout(values["startup-timeout"] as string | undefined) ??
-      options.startupTimeout ??
-      DEFAULT_STARTUP_TIMEOUT;
-    if (!Number.isSafeInteger(startupTimeout) || startupTimeout < 0) {
-      throw new Error(`invalid startup timeout '${startupTimeout}'`);
-    }
-    const configuredControlPort = serviceGraph.options?.controlPort;
-    let controlPort = requestedControlPort ?? configuredControlPort ?? DEFAULT_CONTROL_PORT;
-    let allocatedPorts: GraphPorts | undefined;
-    if (
-      requestedControlPort === undefined &&
-      configuredControlPort !== undefined &&
-      serviceGraph.options?.allocatePorts
-    ) {
-      allocatedPorts = yield* resolvePortAllocation(serviceGraph.allocatePorts);
-      controlPort = allocatedPorts.simulacrum?.[0] ?? controlPort;
-    }
-    yield* useAttributes({
-      name: "cli",
-      subset: subset ? subset.join(", ") : "",
-      excludedServices: excluded ? excluded.join(", ") : "",
-      watch: String(!!values.watch),
-      watchDebounce: String(values["watch-debounce"] ?? ""),
-      startupTimeout: String(startupTimeout),
-      debug: String(!!values.debug),
-      background: String(!!values.background),
-      stop: String(!!values.stop),
-      restart: String(!!values.restart),
-      restartService: String(values["restart-service"] ?? ""),
-      controlPort: String(controlPort ?? ""),
-    });
-
-    const runOptions: ServiceGraphRunOptions = {
-      watch: !!values.watch,
-      controlPort: configuredControlPort === undefined ? requestedControlPort : controlPort,
-      exclude: excluded,
-    };
-    if (values["watch-debounce"]) {
-      runOptions.watchDebounce = Number(values["watch-debounce"]);
-    }
-
-    yield* Debugging.set(values.debug);
-
-    if (values.stop) {
-      const response = yield* until(
-        fetch(`http://127.0.0.1:${controlPort}/stop`, { method: "POST" }),
+    const json = (yield* until(response.json())) as ServiceGraphStatus;
+    if (typeof json === "object" && json && "cwd" in json) {
+      console.log(
+        `cwd: ${json.cwd}\nservices:\n${
+          "services" in json
+            ? Object.entries(json.services)
+                .map(
+                  ([name, info]) =>
+                    `  ${name}: ${info.state ?? "unknown"}${info.port ? `; port ${info.port}` : ""}${info.pid ? `; pid ${info.pid}` : ""}${info.command ? `; command ${JSON.stringify(info.command)}` : ""}${info.launcher ? `; launcher ${JSON.stringify(info.launcher)}` : ""}${info.lastExit ? `; last exit ${JSON.stringify(info.lastExit)}` : ""}`,
+                )
+                .join("\n")
+            : "no service info available"
+        }`,
       );
-      if (!response.ok) {
-        throw new Error(
-          `failed to stop background graph on port ${controlPort}: ${response.status}`,
-        );
-      }
-      return;
     }
+    return;
+  }
 
-    if (values.status) {
-      const backgroundControlPort = controlPort ?? DEFAULT_CONTROL_PORT;
-      const url = new URL(`http://127.0.0.1:${backgroundControlPort}/status`);
-      const response = yield* until(fetch(url.toString(), { method: "GET" }));
-      if (!response.ok) {
-        throw new Error(
-          `failed to fetch status of background graph on port ${backgroundControlPort}: ${response.status}`,
-        );
-      }
-      const json = (yield* until(response.json())) as ServiceGraphStatus;
-      if (typeof json === "object" && json && "cwd" in json) {
-        console.log(
-          `cwd: ${json.cwd}\nservices:\n${
-            "services" in json
-              ? Object.entries(json.services)
-                  .map(
-                    ([name, info]) =>
-                      `  ${name}: ${info.state ?? "unknown"}${info.port ? `; port ${info.port}` : ""}${info.pid ? `; pid ${info.pid}` : ""}${info.command ? `; command ${JSON.stringify(info.command)}` : ""}${info.launcher ? `; launcher ${JSON.stringify(info.launcher)}` : ""}${info.lastExit ? `; last exit ${JSON.stringify(info.lastExit)}` : ""}`,
-                  )
-                  .join("\n")
-              : "no service info available"
-          }`,
-        );
-      }
-      return;
+  if (values.restart || values["restart-service"]) {
+    const backgroundControlPort = controlPort ?? DEFAULT_CONTROL_PORT;
+    const service = values["restart-service"] as string | undefined;
+    const url = new URL(`http://127.0.0.1:${backgroundControlPort}/restart`);
+    if (service) {
+      url.searchParams.set("service", service);
     }
-
-    if (values.restart || values["restart-service"]) {
-      const backgroundControlPort = controlPort ?? DEFAULT_CONTROL_PORT;
-      const service = values["restart-service"] as string | undefined;
-      const url = new URL(`http://127.0.0.1:${backgroundControlPort}/restart`);
-      if (service) {
-        url.searchParams.set("service", service);
-      }
-      const response = yield* until(fetch(url.toString(), { method: "POST" }));
-      if (!response.ok) {
-        const text = yield* until(response.text());
-        throw new Error(
-          `failed to restart background graph on port ${backgroundControlPort}:\n  ${text}`,
-        );
-      }
-      const json = yield* until(response.json());
-      if (typeof json === "object" && json && "ok" in json && json.ok) {
-        console.log(
-          `restart request accepted for service '${service ?? "all"}' on background graph at port ${backgroundControlPort}`,
-        );
-      }
-      return;
+    const response = yield* until(fetch(url.toString(), { method: "POST" }));
+    if (!response.ok) {
+      const text = yield* until(response.text());
+      throw new Error(
+        `failed to restart background graph on port ${backgroundControlPort}:\n  ${text}`,
+      );
     }
-
-    if (positionals[0] !== "start") {
-      const mode = values.background ? "background" : "foreground";
-      yield* throwIfGraphAlreadyRunning(controlPort);
-
-      const child = launchGraphProcess(mode, options.launchGraph, controlPort);
-      if (mode === "background") {
-        yield* waitForBackgroundGraph(controlPort, child, startupTimeout);
-        yield* logger.stdout(`background graph ready on http://127.0.0.1:${controlPort}`);
-      } else {
-        yield* waitForForegroundGraph(child, controlPort);
-      }
-      return;
+    const json = yield* until(response.json());
+    if (typeof json === "object" && json && "ok" in json && json.ok) {
+      console.log(
+        `restart request accepted for service '${service ?? "all"}' on background graph at port ${backgroundControlPort}`,
+      );
     }
+    return;
+  }
 
-    if (values.background) {
-      throw new Error("use --background without the 'start' subcommand");
-    }
-
+  if (positionals[0] !== "start") {
+    const mode = values.background ? "background" : "foreground";
     yield* throwIfGraphAlreadyRunning(controlPort);
 
-    // Start the graph and fetch the provided info
-    // subset is a string array from CLI; cast to service key array for strict runner
-    const stopRequested = withResolvers<void>("wait for a stop request from the runtime service");
-    const startupOptions = {
-      ...runOptions,
-      [GraphStartupPorts]: allocatedPorts,
-      requestStop: () => stopRequested.resolve(),
-    };
-    yield* serviceGraph(subset as unknown as Array<keyof S>, startupOptions);
-
-    yield* stopRequested.operation;
-  } finally {
-    yield* logger.debug("simulationCLI finally");
+    const child = launchGraphProcess(mode, controlPort, options.launchGraph);
+    if (mode === "background") {
+      yield* waitForBackgroundGraph(controlPort, child, startupTimeout);
+      yield* logger.stdout(`background graph ready on http://127.0.0.1:${controlPort}`);
+    } else {
+      yield* waitForForegroundGraph(child, controlPort);
+    }
+    return;
   }
+
+  if (values.background) {
+    throw new Error("use --background without the 'start' subcommand");
+  }
+
+  yield* throwIfGraphAlreadyRunning(controlPort);
+
+  const scope = yield* useScope();
+  const startupOptions = {
+    ...runOptions,
+    [GraphStartupPorts]: allocatedPorts,
+    requestStop() {
+      scope.run(() => exit(0));
+    },
+  };
+  yield* serviceGraph(subset as Array<keyof S> | undefined, startupOptions);
+
+  yield* suspend();
 }
 
 /**
  * Run a service graph runner inside an effection main loop suitable for use
- * as a Node CLI. This invokes `simulationCLIOp` under `main` and returns the
- * resulting promise.
+ * as a Node CLI. Stop requests shut down `main` even during graph startup.
  *
  * @param serviceGraph - runner factory returned by `useServiceGraph`
  */
