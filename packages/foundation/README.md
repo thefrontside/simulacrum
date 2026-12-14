@@ -49,7 +49,7 @@ This is a base simulator which wires together a few libraries to create a founda
 - [starfx](https://starfx.bower.sh/) for handling the simulation state and side-effects (such as firing off webhooks and inter-simulation communication)
   - [effection](https://frontside.com/effection) used internally in starfx to handle events, side-effects and communication through structured concurrency
 
-The foundation simulator includes a dashboard at `localhost:<port>` which lists routes and recent requests. The machine-readable route inventory is available at `/simulation/info` by default. Each route includes a detail URL under `/simulation/<METHOD>/<route-path>` with its I/O contract when available. OpenAPI operation details link to the source document under `/simulation/specs/<id>`. API responses advertise the inventory with a `Link` header using `rel="describedby"`; the header is exposed to browser clients through CORS.
+The foundation dashboard at `/_simulation` lists routes and recent requests. Foundation also serves it at `/` by default. The machine-readable route inventory is available at `/_simulation/info` by default. Each route includes a detail URL under `/_simulation/<METHOD>/<route-path>` with its I/O contract when available. OpenAPI operation details link to the source document under `/_simulation/specs/<id>`. API responses advertise the inventory with a `Link` header using `rel="describedby"`; the header is exposed to browser clients through CORS.
 
 OpenAPI 3.0 and 3.1 documents can drive routing, request/response validation, and automatic mocks. Security requirements in the document are intentionally not enforced because exposing normally protected data is useful when simulating an API.
 
@@ -63,11 +63,11 @@ Pass a port number that may be used instead of the default, `9000`.
 
 ### `simulationInfoPage`
 
-The path for the machine-readable simulator route inventory. It defaults to `/simulation/info` when the dashboard is at `/`, or to `<simulationContextPage>/info` when a custom dashboard path is configured. API responses link to this path with a `Link` header.
+The path for the machine-readable simulator route inventory. It defaults to `/_simulation/info` when the dashboard is at `/`, or to `<simulationContextPage>/info` when a custom dashboard path is configured. API responses link to this path with a `Link` header.
 
 ### `simulationRoutesPage`
 
-The base path for route details and source OpenAPI documents. It defaults to `/simulation` when the dashboard is at `/`, or to the configured dashboard path otherwise. The inventory links each route to `<simulationRoutesPage>/<METHOD>/<route-path>`.
+The base path for route details and source OpenAPI documents. It defaults to `/_simulation` when the dashboard is at `/`, or to the configured dashboard path otherwise. The inventory links each route to `<simulationRoutesPage>/<METHOD>/<route-path>`.
 
 ### `routeContracts`
 

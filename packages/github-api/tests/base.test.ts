@@ -31,8 +31,14 @@ describe.sequential("GET user endpoints", () => {
     await server.ensureClose();
   });
 
-  it("allows extending the router", async () => {
+  it("serves extended routes and advertises the helper page", async () => {
     let res: Response = await fetch(`${url}/hello-world`);
     expect(res.ok).toBe(true);
+    expect(res.headers.get("link")).toContain("</_simulation/info>");
+    const dashboard = await fetch(`${url}/_simulation`);
+    expect(dashboard.status).toBe(200);
+    const html = await dashboard.text();
+    expect(html).toContain("/_simulation/info");
+    expect(html).toContain('href="/_simulation/GET/login/oauth/authorize"');
   });
 });

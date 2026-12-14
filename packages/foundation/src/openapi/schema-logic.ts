@@ -22,9 +22,8 @@ export function applyLogicalKeywords(
   const condition = schema.if === undefined ? undefined : convert(schema.if);
   const thenSchema = schema.then === undefined ? undefined : convert(schema.then);
   const elseSchema = schema.else === undefined ? undefined : convert(schema.else);
-  const propertyNames = schema.propertyNames === undefined
-    ? undefined
-    : convert(schema.propertyNames);
+  const propertyNames =
+    schema.propertyNames === undefined ? undefined : convert(schema.propertyNames);
   const dependentSchemas = Object.entries(schema.dependentSchemas ?? {}).map(
     ([property, dependentSchema]) => [property, convert(dependentSchema)] as const,
   );

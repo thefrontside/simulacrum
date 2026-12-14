@@ -24,9 +24,10 @@ function* syncSchemaRest(): Operation<void> {
     const responses = schema.paths?.[route]?.get?.responses;
     if (!responses) continue;
     const current = responses["404"];
-    const response = current?.$ref === "#/components/responses/not_found"
-      ? schema.components?.responses?.not_found
-      : current;
+    const response =
+      current?.$ref === "#/components/responses/not_found"
+        ? schema.components?.responses?.not_found
+        : current;
     if (response?.$ref) continue;
     responses["404"] = {
       description: "Installation not found",

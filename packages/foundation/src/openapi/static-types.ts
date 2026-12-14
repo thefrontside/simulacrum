@@ -153,10 +153,7 @@ export type OpenApiOperationId<Document> = {
 }[keyof PathsOf<Document>];
 
 export type OpenApiOperationFor<Document, OperationId extends PropertyKey> = {
-  [Path in keyof PathsOf<Document>]: OperationFromPathItem<
-    PathsOf<Document>[Path],
-    OperationId
-  >;
+  [Path in keyof PathsOf<Document>]: OperationFromPathItem<PathsOf<Document>[Path], OperationId>;
 }[keyof PathsOf<Document>];
 
 export type OpenApiOperationForPath<
@@ -185,10 +182,10 @@ type ContentBody<Content, Document> = Content extends AnyRecord
   ? "application/json" extends keyof Content
     ? MediaTypeBody<Content["application/json"], Document>
     : {
-        [MediaType in keyof Content]: MediaType extends `application/${string}+json`
-          ? MediaTypeBody<Content[MediaType], Document>
-          : never;
-      }[keyof Content] extends infer JsonBody
+          [MediaType in keyof Content]: MediaType extends `application/${string}+json`
+            ? MediaTypeBody<Content[MediaType], Document>
+            : never;
+        }[keyof Content] extends infer JsonBody
       ? [JsonBody] extends [never]
         ? Content[keyof Content] extends infer Entry
           ? MediaTypeBody<Entry, Document>
@@ -213,18 +210,15 @@ type OpenApiResponseForOperation<Operation, Document> = Operation extends infer 
   ? {
       [Status in keyof ResponsesOf<CurrentOperation> & PropertyKey]: {
         status: StatusNumber<Status>;
-        json: ResponseBodyForEntry<
-          ResponseEntry<ResponsesOf<CurrentOperation>, Status>,
-          Document
-        >;
+        json: ResponseBodyForEntry<ResponseEntry<ResponsesOf<CurrentOperation>, Status>, Document>;
       };
     }[keyof ResponsesOf<CurrentOperation> & PropertyKey]
   : never;
 
-export type OpenApiResponseFor<Document, OperationId extends PropertyKey> = OpenApiResponseForOperation<
-  OpenApiOperationFor<Document, OperationId>,
-  Document
->;
+export type OpenApiResponseFor<
+  Document,
+  OperationId extends PropertyKey,
+> = OpenApiResponseForOperation<OpenApiOperationFor<Document, OperationId>, Document>;
 
 export type OpenApiResponseForPath<
   Document,
@@ -276,41 +270,52 @@ type ResolvedParameter<Parameter, Document> = Parameter extends {
   ? ResolveJsonPointer<Document, Ref>
   : Parameter;
 
-type ParameterSchema<Parameter, Document> = ResolvedParameter<Parameter, Document> extends {
-  schema: infer Schema;
-}
-  ? OpenApiSchemaType<Schema, Document>
-  : ResolvedParameter<Parameter, Document> extends { content: infer Content }
-    ? ContentBody<Content, Document>
-    : unknown;
+type ParameterSchema<Parameter, Document> =
+  ResolvedParameter<Parameter, Document> extends {
+    schema: infer Schema;
+  }
+    ? OpenApiSchemaType<Schema, Document>
+    : ResolvedParameter<Parameter, Document> extends { content: infer Content }
+      ? ContentBody<Content, Document>
+      : unknown;
 
-type ParameterProperty<Parameter, Location extends string, Document> = ResolvedParameter<
-  Parameter,
-  Document
-> extends {
-  name: infer Name extends string;
-  in: Location;
-}
-  ? ResolvedParameter<Parameter, Document> extends { required: true }
-    ? { [Key in Location extends "header" ? Lowercase<Name> : Name]: ParameterSchema<Parameter, Document> }
-    : Location extends "path"
-      ? { [Key in Location extends "header" ? Lowercase<Name> : Name]: ParameterSchema<Parameter, Document> }
-      : {
-          [Key in Location extends "header" ? Lowercase<Name> : Name]?: ParameterSchema<
+type ParameterProperty<Parameter, Location extends string, Document> =
+  ResolvedParameter<Parameter, Document> extends {
+    name: infer Name extends string;
+    in: Location;
+  }
+    ? ResolvedParameter<Parameter, Document> extends { required: true }
+      ? {
+          [Key in Location extends "header" ? Lowercase<Name> : Name]: ParameterSchema<
             Parameter,
             Document
           >;
         }
-  : {};
+      : Location extends "path"
+        ? {
+            [Key in Location extends "header" ? Lowercase<Name> : Name]: ParameterSchema<
+              Parameter,
+              Document
+            >;
+          }
+        : {
+            [Key in Location extends "header" ? Lowercase<Name> : Name]?: ParameterSchema<
+              Parameter,
+              Document
+            >;
+          }
+    : {};
 
-type ParametersForLocation<Operation, Location extends string, Document, PathParameters = never> = Simplify<
+type ParametersForLocation<
+  Operation,
+  Location extends string,
+  Document,
+  PathParameters = never,
+> = Simplify<
   UnionToIntersection<
     ParameterProperty<
-      ParametersOf<Operation> | PathParametersNotOverridden<
-        PathParameters,
-        ParametersOf<Operation>,
-        Document
-      >,
+      | ParametersOf<Operation>
+      | PathParametersNotOverridden<PathParameters, ParametersOf<Operation>, Document>,
       Location,
       Document
     >
@@ -327,7 +332,11 @@ type RequestBodyOf<Operation, Document> = Operation extends {
     : undefined
   : undefined;
 
-type OpenApiRequestForOperation<Operation, Document, PathParameters = never> = Operation extends infer CurrentOperation
+type OpenApiRequestForOperation<
+  Operation,
+  Document,
+  PathParameters = never,
+> = Operation extends infer CurrentOperation
   ? {
       params: ParametersForLocation<CurrentOperation, "path", Document, PathParameters>;
       query: ParametersForLocation<CurrentOperation, "query", Document, PathParameters>;
@@ -345,8 +354,10 @@ type OpenApiRequestForOperationId<Document, OperationId extends PropertyKey> = {
   >;
 }[keyof PathsOf<Document>];
 
-export type OpenApiRequestFor<Document, OperationId extends PropertyKey> =
-  OpenApiRequestForOperationId<Document, OperationId>;
+export type OpenApiRequestFor<
+  Document,
+  OperationId extends PropertyKey,
+> = OpenApiRequestForOperationId<Document, OperationId>;
 
 export type OpenApiRequestForPath<
   Document,

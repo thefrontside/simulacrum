@@ -60,11 +60,17 @@ export function createSchemaSampler(
 
   const samples = new Map<string, { value: unknown } | Error>();
   return (params) => {
-    const key = JSON.stringify(Object.keys(params).sort().map((name) => [name, params[name]]));
+    const key = JSON.stringify(
+      Object.keys(params)
+        .sort()
+        .map((name) => [name, params[name]]),
+    );
     let sample = samples.get(key);
     if (sample === undefined) {
       try {
-        sample = { value: generateValidatedSample(schema, validator, context, personNamesFromParams(params)) };
+        sample = {
+          value: generateValidatedSample(schema, validator, context, personNamesFromParams(params)),
+        };
       } catch (error) {
         sample = error instanceof Error ? error : new Error(String(error));
       }
@@ -83,11 +89,15 @@ function generateValidatedSample(
 ): unknown {
   let lastError: string | undefined;
   for (let attempt = 0; attempt < maxMockAttempts; attempt += 1) {
-    const candidate = generate(schema, {
-      ...context,
-      personNames: attempt < maxMockAttempts - 1 ? personNames : {},
-      useExamplesAndDefaults: attempt === 0,
-    }, false);
+    const candidate = generate(
+      schema,
+      {
+        ...context,
+        personNames: attempt < maxMockAttempts - 1 ? personNames : {},
+        useExamplesAndDefaults: attempt === 0,
+      },
+      false,
+    );
     const parsed = validator.safeParse(candidate);
     if (parsed.success) return parsed.data;
     lastError = parsed.error.issues
@@ -138,7 +148,8 @@ function validatedHint(schema: Record<string, any>, context: SamplingContext): u
   for (const source of referencedSchemas(schema, resolveRef, baseUri)) {
     const examples = Array.isArray(source.examples) ? source.examples : [];
     validHint = [...examples, source.example, source.default].find(
-      (candidate) => candidate !== undefined && convert(schema, baseUri).safeParse(candidate).success,
+      (candidate) =>
+        candidate !== undefined && convert(schema, baseUri).safeParse(candidate).success,
     );
     if (validHint !== undefined) break;
   }
@@ -169,10 +180,14 @@ function generate(schema: any, context: SamplingContext, checkHints = true): unk
     const siblings = { ...schema };
     delete siblings.$ref;
     delete siblings.$dynamicRef;
-    return generate(mergeSchemas(target, siblings), {
-      ...scoped,
-      refs: new Set([...scoped.refs, ref]),
-    }, false);
+    return generate(
+      mergeSchemas(target, siblings),
+      {
+        ...scoped,
+        refs: new Set([...scoped.refs, ref]),
+      },
+      false,
+    );
   }
 
   if (schema.nullable === true) return generateUnion(schema, "nullable", context, scoped);
@@ -187,7 +202,10 @@ function generate(schema: any, context: SamplingContext, checkHints = true): unk
   }
 
   if (Array.isArray(schema.allOf)) {
-    const composed = schema.allOf.reduce((merged: unknown, part: unknown) => mergeSchemas(merged, part), schema);
+    const composed = schema.allOf.reduce(
+      (merged: unknown, part: unknown) => mergeSchemas(merged, part),
+      schema,
+    );
     delete composed.allOf;
     return generate(composed, scoped);
   }
@@ -226,11 +244,12 @@ function generateUnion(
   const siblings = { ...schema };
   delete siblings[keyword];
   delete siblings.$id;
-  const branches: unknown[] = keyword === "nullable"
-    ? [{}]
-    : keyword === "type"
-      ? schema.type.map((type: unknown) => ({ type }))
-      : schema[keyword];
+  const branches: unknown[] =
+    keyword === "nullable"
+      ? [{}]
+      : keyword === "type"
+        ? schema.type.map((type: unknown) => ({ type }))
+        : schema[keyword];
   const validator = context.convert(schema, context.baseUri);
   const tried = new Set<unknown>();
   let lastCandidate = fallbackForType(inferType(schema));
@@ -267,10 +286,13 @@ function generateUnion(
 
 function generateObject(schema: any, context: SamplingContext): Record<string, unknown> {
   const { faker } = context;
-  const properties = schema.properties && typeof schema.properties === "object"
-    ? Object.entries(schema.properties)
-    : [];
-  const required = new Set<string>(Array.isArray(schema.required) ? schema.required.map(String) : []);
+  const properties =
+    schema.properties && typeof schema.properties === "object"
+      ? Object.entries(schema.properties)
+      : [];
+  const required = new Set<string>(
+    Array.isArray(schema.required) ? schema.required.map(String) : [],
+  );
   const result: Record<string, unknown> = {};
 
   for (const [name, propertySchema] of properties) {
@@ -278,22 +300,30 @@ function generateObject(schema: any, context: SamplingContext): Record<string, u
       !required.has(name) &&
       schema.minProperties === undefined &&
       faker.number.int({ min: 0, max: 4 }) === 0
-    ) continue;
+    )
+      continue;
     const value = generate(propertySchema, { ...context, propertyName: name });
     if (value === skipSample && !required.has(name)) continue;
     result[name] = value === skipSample ? {} : value;
   }
 
   for (const name of required) {
-    if (!(name in result) && !(name in (schema.properties ?? {}))) result[name] = faker.lorem.word();
+    if (!(name in result) && !(name in (schema.properties ?? {})))
+      result[name] = faker.lorem.word();
   }
 
   if (schema.additionalProperties && typeof schema.additionalProperties === "object") {
     const key = schema.additionalProperties["x-additionalPropertiesName"] || "property";
-    result[`${key}1`] = generate(schema.additionalProperties, { ...context, propertyName: `${key}1` });
+    result[`${key}1`] = generate(schema.additionalProperties, {
+      ...context,
+      propertyName: `${key}1`,
+    });
   }
 
-  if (typeof schema.maxProperties === "number" && Object.keys(result).length > schema.maxProperties) {
+  if (
+    typeof schema.maxProperties === "number" &&
+    Object.keys(result).length > schema.maxProperties
+  ) {
     for (const key of Object.keys(result).reverse()) {
       if (Object.keys(result).length <= schema.maxProperties) break;
       if (!required.has(key)) delete result[key];
@@ -313,7 +343,9 @@ function generateArray(schema: any, context: SamplingContext): unknown[] {
     throw new Error(`Cannot generate an array with ${length} items (limit is 1000)`);
   }
   if (length > maxItems) {
-    throw new Error(`Cannot generate an array with ${length} items because maxItems is ${maxItems}`);
+    throw new Error(
+      `Cannot generate an array with ${length} items because maxItems is ${maxItems}`,
+    );
   }
   const result: unknown[] = [];
 
@@ -343,7 +375,8 @@ function generateString(schema: any, context: SamplingContext): string {
       : uuid;
   }
 
-  if (typeof schema.pattern === "string") return generatePatternString(faker, schema.pattern, min, max);
+  if (typeof schema.pattern === "string")
+    return generatePatternString(faker, schema.pattern, min, max);
 
   const format = schema.format;
   const propertyName = (context.propertyName ?? "").toLowerCase();
@@ -443,8 +476,10 @@ function fitStringLength(faker: Faker, value: string, min: number, max: number):
 
 function propertyString(name: string, { faker, personNames }: SamplingContext): string | undefined {
   if (/(^|[_-])email$/.test(name)) return faker.internet.email(personNames);
-  if (/(^|[_-])(first[-_]?name|given[-_]?name)$/.test(name)) return personNames.firstName ?? faker.person.firstName();
-  if (/(^|[_-])(last[-_]?name|family[-_]?name)$/.test(name)) return personNames.lastName ?? faker.person.lastName();
+  if (/(^|[_-])(first[-_]?name|given[-_]?name)$/.test(name))
+    return personNames.firstName ?? faker.person.firstName();
+  if (/(^|[_-])(last[-_]?name|family[-_]?name)$/.test(name))
+    return personNames.lastName ?? faker.person.lastName();
   if (/(^|[_-])(full[-_]?name|name)$/.test(name)) return faker.person.fullName(personNames);
   if (/(^|[_-])(username|login)$/.test(name)) return faker.internet.username(personNames);
   if (/(^|[_-])(url|uri|website)$/.test(name)) return faker.internet.url();
@@ -493,29 +528,51 @@ function generateNumber(faker: Faker, schema: any, integer: boolean): number {
 
 function inferType(schema: any): string {
   if (typeof schema.type === "string") return schema.type;
-  if (schema.properties || schema.required || schema.additionalProperties !== undefined) return "object";
+  if (schema.properties || schema.required || schema.additionalProperties !== undefined)
+    return "object";
   if (schema.items !== undefined || schema.prefixItems !== undefined) return "array";
   if (schema.format === "int32" || schema.format === "int64") return "number";
-  if (schema.format || schema.pattern !== undefined || schema.minLength !== undefined || schema.maxLength !== undefined) return "string";
-  if (["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"].some((key) => schema[key] !== undefined)) return "number";
+  if (
+    schema.format ||
+    schema.pattern !== undefined ||
+    schema.minLength !== undefined ||
+    schema.maxLength !== undefined
+  )
+    return "string";
+  if (
+    ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"].some(
+      (key) => schema[key] !== undefined,
+    )
+  )
+    return "number";
   return "any";
 }
 
 function fallbackForType(type: string): unknown {
   switch (type) {
-    case "object": return {};
-    case "array": return [];
-    case "string": return "";
+    case "object":
+      return {};
+    case "array":
+      return [];
+    case "string":
+      return "";
     case "number":
-    case "integer": return 0;
-    case "boolean": return false;
-    case "null": return null;
-    default: return {};
+    case "integer":
+      return 0;
+    case "boolean":
+      return false;
+    case "null":
+      return null;
+    default:
+      return {};
   }
 }
 
 function mergeSchemas(left: any, right: any): Record<string, any> {
-  const merged = { ...(left && typeof left === "object" ? left : {}), ...(right && typeof right === "object" ? right : {}) };
+  const merged = {
+    ...(left && typeof left === "object" ? left : {}),
+    ...(right && typeof right === "object" ? right : {}),
+  };
   if (left?.properties || right?.properties) {
     merged.properties = { ...left?.properties, ...right?.properties };
   }

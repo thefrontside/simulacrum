@@ -10,7 +10,12 @@ import {
   openApiSchemaToZod,
   parseOpenApiSpec,
 } from "../src/openapi/index.ts";
-import type { Document, OpenApiHandlersFor, ParsedRequestData, SimulationHandlers } from "../src/index.ts";
+import type {
+  Document,
+  OpenApiHandlersFor,
+  ParsedRequestData,
+  SimulationHandlers,
+} from "../src/index.ts";
 import { createFoundationSimulationServer } from "../src/index.ts";
 import type { Operation } from "../src/openapi/parser.ts";
 
@@ -98,12 +103,14 @@ void compatibleHandlers;
 const inheritedOptionalDocument = {
   paths: {
     "/orgs/{org}/items": {
-      parameters: [{
-        name: "org",
-        in: "path",
-        required: true,
-        schema: { type: "integer" },
-      }],
+      parameters: [
+        {
+          name: "org",
+          in: "path",
+          required: true,
+          schema: { type: "integer" },
+        },
+      ],
       post: {
         operationId: "create-item",
         requestBody: {
@@ -179,15 +186,19 @@ describe("OpenAPI request and schema support", () => {
     expect(generated.tags).toHaveLength(2);
 
     const example = { ...generated, name: "Documented Example" };
-    const withExample = mockResponseForOperation({
-      ...operation,
-      responses: {
-        "200": {
-          description: "Example response",
-          content: { "application/json": { schema, example } },
+    const withExample = mockResponseForOperation(
+      {
+        ...operation,
+        responses: {
+          "200": {
+            description: "Example response",
+            content: { "application/json": { schema, example } },
+          },
         },
       },
-    }, document, 200);
+      document,
+      200,
+    );
     expect(withExample.mock).toBe(example);
   });
 
@@ -211,15 +222,21 @@ describe("OpenAPI request and schema support", () => {
       document,
     );
     expect(generated.mock).toHaveLength(13);
-    expect(openApiSchemaToZod({ type: "array", minItems: 13, items: { type: "string" } })
-      .safeParse(generated.mock).success).toBe(true);
+    expect(
+      openApiSchemaToZod({ type: "array", minItems: 13, items: { type: "string" } }).safeParse(
+        generated.mock,
+      ).success,
+    ).toBe(true);
 
-    expect(() => mockResponseForOperation(operation(false), document))
-      .toThrow(/Unable to generate a valid mock/);
-    expect(() => mockResponseForOperation(
-      operation({ type: "array", minItems: 13, maxItems: 12, items: { type: "string" } }),
-      document,
-    )).toThrow(/Unable to generate a valid mock|Cannot generate an array/);
+    expect(() => mockResponseForOperation(operation(false), document)).toThrow(
+      /Unable to generate a valid mock/,
+    );
+    expect(() =>
+      mockResponseForOperation(
+        operation({ type: "array", minItems: 13, maxItems: 12, items: { type: "string" } }),
+        document,
+      ),
+    ).toThrow(/Unable to generate a valid mock|Cannot generate an array/);
   });
 
   test("binds path names to Faker inputs and saves a mock for each capture tuple", async () => {
@@ -288,7 +305,11 @@ describe("OpenAPI request and schema support", () => {
   });
 
   test("generates names and descriptions with pattern and length constraints", () => {
-    const document = { openapi: "3.1.0", info: { title: "test", version: "1" }, paths: {} } as const;
+    const document = {
+      openapi: "3.1.0",
+      info: { title: "test", version: "1" },
+      paths: {},
+    } as const;
     const patterns = {
       stackKey: /^(?!.*--)[a-z](?:[a-z0-9-]*[a-z0-9])?$/,
       groupName: /^(?:app|ggit-|psql|.)[a-z]*$|^.*-owner$/,
@@ -296,9 +317,12 @@ describe("OpenAPI request and schema support", () => {
       serviceAccount: /^svc-.+@c3\.zone$/,
     };
     const properties = {
-      ...Object.fromEntries(Object.entries(patterns).map(([name, pattern]) => [
-        name, { type: "string", pattern: pattern.source },
-      ])),
+      ...Object.fromEntries(
+        Object.entries(patterns).map(([name, pattern]) => [
+          name,
+          { type: "string", pattern: pattern.source },
+        ]),
+      ),
       description: { type: "string", minLength: 10, example: "short", default: "short" },
     };
     const operation: Operation = {
@@ -309,9 +333,11 @@ describe("OpenAPI request and schema support", () => {
       responses: {
         200: {
           description: "Generated values",
-          content: { "application/json": {
-            schema: { type: "object", properties, required: Object.keys(properties) },
-          } },
+          content: {
+            "application/json": {
+              schema: { type: "object", properties, required: Object.keys(properties) },
+            },
+          },
         },
       },
     };
@@ -349,10 +375,12 @@ describe("OpenAPI request and schema support", () => {
       responses: {
         200: {
           description: "Generated values",
-          content: { "application/json": {
-            example: "also broken",
-            schema: { $ref: "#/components/schemas/Group" },
-          } },
+          content: {
+            "application/json": {
+              example: "also broken",
+              schema: { $ref: "#/components/schemas/Group" },
+            },
+          },
         },
       },
     };
@@ -362,7 +390,11 @@ describe("OpenAPI request and schema support", () => {
 
   test("finds valid union choices and generates nullable UUIDs that also match a pattern", () => {
     const overlappingValues = Array.from({ length: 100 }, (_, index) => `shared-${index}`);
-    const document = { openapi: "3.1.0", info: { title: "Mock choices", version: "1" }, paths: {} } as const;
+    const document = {
+      openapi: "3.1.0",
+      info: { title: "Mock choices", version: "1" },
+      paths: {},
+    } as const;
     const schema = {
       type: "object",
       required: ["status", "apply_run_id", "legacy_run_id", "kind"],
@@ -403,33 +435,53 @@ describe("OpenAPI request and schema support", () => {
           get: {
             operationId: "listGroups",
             parameters: [{ in: "path", name: "id", required: true, schema: { type: "string" } }],
-            responses: { 200: {
-              description: "Group",
-              content: { "application/json": {
-                examples: { bad: { value: "bad" } },
-                schema: { type: "string", format: "group", examples: ["bad-schema-example", "group-example"] },
-              } },
-            } },
+            responses: {
+              200: {
+                description: "Group",
+                content: {
+                  "application/json": {
+                    examples: { bad: { value: "bad" } },
+                    schema: {
+                      type: "string",
+                      format: "group",
+                      examples: ["bad-schema-example", "group-example"],
+                    },
+                  },
+                },
+              },
+            },
           },
         },
         "/broken": {
           get: {
             operationId: "getBrokenGroup",
-            responses: { 200: {
-              description: "Broken group",
-              content: { "application/json": { schema: {
-                type: "object",
-                required: ["group"],
-                properties: { group: { type: "string", pattern: "^short$", minLength: 10 } },
-                example: { group: "bad" },
-              } } },
-            } },
+            responses: {
+              200: {
+                description: "Broken group",
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      required: ["group"],
+                      properties: { group: { type: "string", pattern: "^short$", minLength: 10 } },
+                      example: { group: "bad" },
+                    },
+                  },
+                },
+              },
+            },
           },
         },
       },
     };
     const server = await createFoundationSimulationServer({
-      openapi: [{ document, handlers: () => ({}), additionalOptions: { formatValidators: { group: validateGroup } } }],
+      openapi: [
+        {
+          document,
+          handlers: () => ({}),
+          additionalOptions: { formatValidators: { group: validateGroup } },
+        },
+      ],
     })().listen(0);
     const get = (path: string) => fetch(`http://localhost:${server.port}${path}`);
 
@@ -437,7 +489,11 @@ describe("OpenAPI request and schema support", () => {
       expect(validateGroup).not.toHaveBeenCalled();
       expect(await (await get("/groups/one")).json()).toBe("group-example");
       expect(await (await get("/groups/two")).json()).toBe("group-example");
-      expect(validateGroup.mock.calls).toEqual([["bad"], ["bad-schema-example"], ["group-example"]]);
+      expect(validateGroup.mock.calls).toEqual([
+        ["bad"],
+        ["bad-schema-example"],
+        ["group-example"],
+      ]);
 
       const broken = await get("/broken");
       expect(broken.status).toBe(500);
@@ -493,11 +549,13 @@ describe("OpenAPI request and schema support", () => {
     };
 
     const { mock } = mockResponseForOperation(operation, document, 200);
-    expect(openApiSchemaToZod(schema, {
-      resolveRef: (ref) => {
-        if (ref === "#/components/schemas/Identity") return document.components.schemas.Identity;
-      },
-    }).safeParse(mock).success).toBe(true);
+    expect(
+      openApiSchemaToZod(schema, {
+        resolveRef: (ref) => {
+          if (ref === "#/components/schemas/Identity") return document.components.schemas.Identity;
+        },
+      }).safeParse(mock).success,
+    ).toBe(true);
     expect(mock).toMatchObject({
       id: expect.any(Number),
       email: expect.stringMatching(/@/),
@@ -630,7 +688,11 @@ describe("OpenAPI request and schema support", () => {
     const thenKeyword = ["th", "en"].join("");
     const logicalSchema: Record<string, any> = {
       type: "object",
-      properties: { kind: { type: "string" }, value: { type: "number" }, label: { type: "string" } },
+      properties: {
+        kind: { type: "string" },
+        value: { type: "number" },
+        label: { type: "string" },
+      },
       dependentRequired: { value: ["label"] },
       dependentSchemas: { kind: { required: ["value"] } },
       propertyNames: { pattern: "^[a-z]+$" },
@@ -658,7 +720,12 @@ describe("OpenAPI request and schema support", () => {
     expect(contains.safeParse([1, 2, 3]).success).toBe(false);
 
     const uniqueObjects = openApiSchemaToZod({ type: "array", uniqueItems: true });
-    expect(uniqueObjects.safeParse([{ a: 1, b: 2 }, { b: 2, a: 1 }]).success).toBe(false);
+    expect(
+      uniqueObjects.safeParse([
+        { a: 1, b: 2 },
+        { b: 2, a: 1 },
+      ]).success,
+    ).toBe(false);
   });
 
   test("validates OpenAPI tuple arrays and rest-item schemas", () => {
@@ -725,17 +792,22 @@ describe("OpenAPI request and schema support", () => {
       unevaluatedProperties: false,
     });
     expect(composedOneOf.safeParse({ kind: "name", name: "item" }).success).toBe(true);
-    expect(composedOneOf.safeParse({ kind: "name", name: "item", extra: true }).success).toBe(false);
+    expect(composedOneOf.safeParse({ kind: "name", name: "item", extra: true }).success).toBe(
+      false,
+    );
 
-    const referenced = openApiSchemaToZod({
-      allOf: [{ $ref: "#/components/schemas/Base" }],
-      unevaluatedProperties: false,
-    }, {
-      resolveRef: () => ({
-        properties: { id: { type: "integer" } },
-        required: ["id"],
-      }),
-    });
+    const referenced = openApiSchemaToZod(
+      {
+        allOf: [{ $ref: "#/components/schemas/Base" }],
+        unevaluatedProperties: false,
+      },
+      {
+        resolveRef: () => ({
+          properties: { id: { type: "integer" } },
+          required: ["id"],
+        }),
+      },
+    );
     expect(referenced.safeParse({ id: 3 }).success).toBe(true);
     expect(referenced.safeParse({ id: 3, extra: true }).success).toBe(false);
 
@@ -763,25 +835,31 @@ describe("OpenAPI request and schema support", () => {
   });
 
   test("does not require read-only request or write-only response fields", () => {
-    const request = openApiSchemaToZod({
-      type: "object",
-      required: ["id", "name"],
-      properties: {
-        id: { type: "integer", readOnly: true },
-        name: { type: "string" },
+    const request = openApiSchemaToZod(
+      {
+        type: "object",
+        required: ["id", "name"],
+        properties: {
+          id: { type: "integer", readOnly: true },
+          name: { type: "string" },
+        },
       },
-    }, { mode: "request" });
+      { mode: "request" },
+    );
     expect(request.safeParse({ name: "item" }).success).toBe(true);
     expect(request.safeParse({}).success).toBe(false);
 
-    const response = openApiSchemaToZod({
-      type: "object",
-      required: ["id", "password"],
-      properties: {
-        id: { type: "integer", readOnly: true },
-        password: { type: "string", writeOnly: true },
+    const response = openApiSchemaToZod(
+      {
+        type: "object",
+        required: ["id", "password"],
+        properties: {
+          id: { type: "integer", readOnly: true },
+          password: { type: "string", writeOnly: true },
+        },
       },
-    }, { mode: "response" });
+      { mode: "response" },
+    );
     expect(response.safeParse({ id: 1 }).success).toBe(true);
     expect(response.safeParse({}).success).toBe(false);
   });
@@ -825,15 +903,26 @@ describe("OpenAPI request and schema support", () => {
     const server = await createFoundationSimulationServer({
       openapi: [
         { document, handlers, apiRoot: "/default" },
-        { document, handlers, apiRoot: "/ignore", additionalOptions: { readOnlyInRequests: "ignore" } },
-        { document, handlers, apiRoot: "/reject", additionalOptions: { readOnlyInRequests: "reject" } },
+        {
+          document,
+          handlers,
+          apiRoot: "/ignore",
+          additionalOptions: { readOnlyInRequests: "ignore" },
+        },
+        {
+          document,
+          handlers,
+          apiRoot: "/reject",
+          additionalOptions: { readOnlyInRequests: "reject" },
+        },
       ],
     })().listen(0);
-    const post = (mode: string, body: unknown) => fetch(`http://localhost:${server.port}/${mode}/items`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
+    const post = (mode: string, body: unknown) =>
+      fetch(`http://localhost:${server.port}/${mode}/items`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
 
     try {
       const body = [{ name: "item", id: "unvalidated" }];
@@ -846,7 +935,12 @@ describe("OpenAPI request and schema support", () => {
       const rejected = await post("reject", [{ name: "item", id: 42 }]);
       expect(rejected.status).toBe(400);
       expect(await rejected.json()).toMatchObject({
-        err: [{ path: ["body", 0, "id"], message: "Read-only property 'id' is not allowed in requests" }],
+        err: [
+          {
+            path: ["body", 0, "id"],
+            message: "Read-only property 'id' is not allowed in requests",
+          },
+        ],
       });
       expect((await post("reject", [{ name: "item" }])).status).toBe(200);
       expect((await post("ignore", [{ name: "item", unknown: true }])).status).toBe(400);
@@ -860,7 +954,10 @@ describe("OpenAPI request and schema support", () => {
     expect(numericEnum.safeParse("1").success).toBe(true);
     expect(numericEnum.safeParse("3").success).toBe(false);
 
-    const booleanEnum = openApiSchemaToZod({ type: "boolean", enum: [true, false] }, { coerce: true });
+    const booleanEnum = openApiSchemaToZod(
+      { type: "boolean", enum: [true, false] },
+      { coerce: true },
+    );
     expect(booleanEnum.safeParse("true").success).toBe(true);
     expect(booleanEnum.safeParse("0").success).toBe(true);
     expect(booleanEnum.safeParse("maybe").success).toBe(false);
@@ -879,7 +976,7 @@ describe("OpenAPI request and schema support", () => {
     expect(accepts("json-pointer", "/pets/0/name")).toBe(true);
     expect(accepts("json-pointer", "/pets/~2name")).toBe(false);
     expect(accepts("relative-json-pointer", "2/foo")).toBe(true);
-    expect(accepts("byte", "aGVsbG8=" )).toBe(true);
+    expect(accepts("byte", "aGVsbG8=")).toBe(true);
     expect(accepts("byte", "not base64!")).toBe(false);
     expect(accepts("uri-template", "https://example.com/users/{id}")).toBe(true);
     expect(accepts("uri-template", "https://example.com/users/{id")).toBe(false);
@@ -952,8 +1049,9 @@ describe("OpenAPI request and schema support", () => {
       expect(warning).toHaveBeenCalledWith(
         "[OpenAPI] Runtime validation does not enforce schema keyword(s): customAssertion",
       );
-      expect(openApiSchemaToZod(schema, { strictSchemas: true }).safeParse(["anything"]).success)
-        .toBe(false);
+      expect(
+        openApiSchemaToZod(schema, { strictSchemas: true }).safeParse(["anything"]).success,
+      ).toBe(false);
 
       const operation: Operation = {
         operationId: "strict",
@@ -976,12 +1074,15 @@ describe("OpenAPI request and schema support", () => {
       });
       expect(strictResult?.success).toBe(false);
 
-      const contentAnnotation = openApiSchemaToZod({
-        type: "string",
-        contentEncoding: "base64",
-        contentMediaType: "application/json",
-        contentSchema: { type: "object", required: ["ok"] },
-      }, { strictSchemas: true });
+      const contentAnnotation = openApiSchemaToZod(
+        {
+          type: "string",
+          contentEncoding: "base64",
+          contentMediaType: "application/json",
+          contentSchema: { type: "object", required: ["ok"] },
+        },
+        { strictSchemas: true },
+      );
       expect(contentAnnotation.safeParse("not base64").success).toBe(true);
     } finally {
       warning.mockRestore();
@@ -1057,34 +1158,36 @@ describe("OpenAPI request and schema support", () => {
   test("routes an OAS 3.1 request through all parsed locations", async () => {
     const server = createFoundationSimulationServer({
       port: 0,
-      openapi: [{
-        apiRoot: "/api",
-        document: {
-          openapi: "3.1.0",
-          info: { title: "3.1 API", version: "1.0.0" },
-          paths: {
-            "/items/{id}": {
-              get: {
-                operationId: "getItem",
-                parameters: [
-                  { name: "id", in: "path", required: true, schema: { type: "integer" } },
-                  { name: "active", in: "query", required: true, schema: { type: "boolean" } },
-                  { name: "X-Mode", in: "header", required: true, schema: { type: "string" } },
-                  { name: "session", in: "cookie", required: true, schema: { type: "string" } },
-                ],
-                responses: {
-                  "200": {
-                    description: "ok",
-                    content: {
-                      "application/json": {
-                        schema: {
-                          type: "object",
-                          required: ["id", "active", "mode", "session"],
-                          properties: {
-                            id: { type: "integer" },
-                            active: { type: "boolean" },
-                            mode: { type: "string" },
-                            session: { type: "string" },
+      openapi: [
+        {
+          apiRoot: "/api",
+          document: {
+            openapi: "3.1.0",
+            info: { title: "3.1 API", version: "1.0.0" },
+            paths: {
+              "/items/{id}": {
+                get: {
+                  operationId: "getItem",
+                  parameters: [
+                    { name: "id", in: "path", required: true, schema: { type: "integer" } },
+                    { name: "active", in: "query", required: true, schema: { type: "boolean" } },
+                    { name: "X-Mode", in: "header", required: true, schema: { type: "string" } },
+                    { name: "session", in: "cookie", required: true, schema: { type: "string" } },
+                  ],
+                  responses: {
+                    "200": {
+                      description: "ok",
+                      content: {
+                        "application/json": {
+                          schema: {
+                            type: "object",
+                            required: ["id", "active", "mode", "session"],
+                            properties: {
+                              id: { type: "integer" },
+                              active: { type: "boolean" },
+                              mode: { type: "string" },
+                              session: { type: "string" },
+                            },
                           },
                         },
                       },
@@ -1093,20 +1196,20 @@ describe("OpenAPI request and schema support", () => {
                 },
               },
             },
-          },
-        } as any,
-        handlers: () => ({
-          getItem: (parsed) => ({
-            status: 200,
-            json: {
-              id: parsed.params.id,
-              active: parsed.query.active,
-              mode: parsed.headers["x-mode"],
-              session: parsed.cookies.session,
-            },
+          } as any,
+          handlers: () => ({
+            getItem: (parsed) => ({
+              status: 200,
+              json: {
+                id: parsed.params.id,
+                active: parsed.query.active,
+                mode: parsed.headers["x-mode"],
+                session: parsed.cookies.session,
+              },
+            }),
           }),
-        }),
-      }],
+        },
+      ],
     })();
 
     const listening = await server.listen(0);
@@ -1122,11 +1225,15 @@ describe("OpenAPI request and schema support", () => {
       session: "abc",
     });
 
-    const info = await (await fetch(`http://localhost:${listening.port}/simulation/info`)).json() as RouteInventory;
+    const info = (await (
+      await fetch(`http://localhost:${listening.port}/_simulation/info`)
+    ).json()) as RouteInventory;
     const itemRoute = info.routes.find((route) => route.path === "/api/items/:id");
     if (!itemRoute) throw new Error("Expected the items operation in the route inventory");
-    expect(itemRoute.detailUrl).toBe("/simulation/GET/api/items/%3Aid");
-    const details = await (await fetch(`http://localhost:${listening.port}${itemRoute.detailUrl}`)).json();
+    expect(itemRoute.detailUrl).toBe("/_simulation/GET/api/items/%3Aid");
+    const details = await (
+      await fetch(`http://localhost:${listening.port}${itemRoute.detailUrl}`)
+    ).json();
     expect(details).toHaveProperty("contract.source", "openapi");
     expect(details).toHaveProperty("contract.request.parameters.0.name", "id");
     await listening.ensureClose();
@@ -1135,21 +1242,28 @@ describe("OpenAPI request and schema support", () => {
   test("gives OpenAPI root routes precedence over the dashboard fallback", async () => {
     const server = createFoundationSimulationServer({
       port: 0,
-      openapi: [{
-        document: {
-          openapi: "3.1.0",
-          info: { title: "Root API", version: "1" },
-          paths: {
-            "/": {
-              get: {
-                operationId: "root",
-                responses: { "200": { description: "ok", content: { "application/json": { example: { route: "api" } } } } },
+      openapi: [
+        {
+          document: {
+            openapi: "3.1.0",
+            info: { title: "Root API", version: "1" },
+            paths: {
+              "/": {
+                get: {
+                  operationId: "root",
+                  responses: {
+                    "200": {
+                      description: "ok",
+                      content: { "application/json": { example: { route: "api" } } },
+                    },
+                  },
+                },
               },
             },
-          },
-        } as any,
-        handlers: () => ({ root: () => ({ status: 200, json: { route: "api" } }) }),
-      }],
+          } as any,
+          handlers: () => ({ root: () => ({ status: 200, json: { route: "api" } }) }),
+        },
+      ],
     })();
     const listening = await server.listen(0);
     try {
@@ -1164,31 +1278,38 @@ describe("OpenAPI request and schema support", () => {
   test("uses explicit HEAD and plain OPTIONS operations while preserving CORS preflight", async () => {
     const server = createFoundationSimulationServer({
       port: 0,
-      openapi: [{
-        document: {
-          openapi: "3.1.0",
-          info: { title: "Methods API", version: "1" },
-          paths: {
-            "/methods": {
-              get: { operationId: "getMethod", responses: { "200": { description: "ok" } } },
-              head: { operationId: "headMethod", responses: { "202": { description: "head" } } },
-              options: { operationId: "optionsMethod", responses: { "202": { description: "options" } } },
+      openapi: [
+        {
+          document: {
+            openapi: "3.1.0",
+            info: { title: "Methods API", version: "1" },
+            paths: {
+              "/methods": {
+                get: { operationId: "getMethod", responses: { "200": { description: "ok" } } },
+                head: { operationId: "headMethod", responses: { "202": { description: "head" } } },
+                options: {
+                  operationId: "optionsMethod",
+                  responses: { "202": { description: "options" } },
+                },
+              },
             },
-          },
-        } as any,
-        handlers: () => ({
-          getMethod: () => ({ status: 200, json: { method: "get" } }),
-          headMethod: () => ({ status: 202, json: { method: "head" } }),
-          optionsMethod: () => ({ status: 202, json: { method: "options" } }),
-        }),
-      }],
+          } as any,
+          handlers: () => ({
+            getMethod: () => ({ status: 200, json: { method: "get" } }),
+            headMethod: () => ({ status: 202, json: { method: "head" } }),
+            optionsMethod: () => ({ status: 202, json: { method: "options" } }),
+          }),
+        },
+      ],
     })();
     const listening = await server.listen(0);
     try {
       const head = await fetch(`http://localhost:${listening.port}/methods`, { method: "HEAD" });
       expect(head.status).toBe(202);
 
-      const options = await fetch(`http://localhost:${listening.port}/methods`, { method: "OPTIONS" });
+      const options = await fetch(`http://localhost:${listening.port}/methods`, {
+        method: "OPTIONS",
+      });
       expect(options.status).toBe(202);
 
       const preflight = await fetch(`http://localhost:${listening.port}/methods`, {
@@ -1211,43 +1332,58 @@ describe("OpenAPI request and schema support", () => {
       content: { "application/json": { example } },
     });
     const parameter = (name: string) => ({
-      name, in: "path", required: true, schema: { type: "string" },
+      name,
+      in: "path",
+      required: true,
+      schema: { type: "string" },
     });
     const server = await createFoundationSimulationServer({
-      openapi: [{
-        document: {
-          openapi: "3.1.0",
-          info: { title: "Compatibility", version: "1" },
-          components: { examples: { named: { value: { referenced: true } } } },
-          paths: {
-            "/teams/{team}/members/{id}": { get: {
-              parameters: [parameter("team"), parameter("id")],
-              responses: { 200: fixture("generic") },
-            } },
-            "/teams/administrators/{kind}/{id}": { get: {
-              parameters: [parameter("kind"), parameter("id")],
-              responses: { 200: fixture("specific") },
-            } },
-            "/files/archive": { get: { responses: { 200: fixture("archive") } } },
-            "/files/{name}": { head: {
-              parameters: [parameter("name")],
-              responses: { 202: fixture("head") },
-            } },
-            "/simulation/info": { get: {
-              responses: {
-                404: fixture("missing"),
-                default: {
-                  description: "example",
-                  content: {
-                    "application/json": { examples: { named: { $ref: "#/components/examples/named" } } },
+      openapi: [
+        {
+          document: {
+            openapi: "3.1.0",
+            info: { title: "Compatibility", version: "1" },
+            components: { examples: { named: { value: { referenced: true } } } },
+            paths: {
+              "/teams/{team}/members/{id}": {
+                get: {
+                  parameters: [parameter("team"), parameter("id")],
+                  responses: { 200: fixture("generic") },
+                },
+              },
+              "/teams/administrators/{kind}/{id}": {
+                get: {
+                  parameters: [parameter("kind"), parameter("id")],
+                  responses: { 200: fixture("specific") },
+                },
+              },
+              "/files/archive": { get: { responses: { 200: fixture("archive") } } },
+              "/files/{name}": {
+                head: {
+                  parameters: [parameter("name")],
+                  responses: { 202: fixture("head") },
+                },
+              },
+              "/_simulation/info": {
+                get: {
+                  responses: {
+                    404: fixture("missing"),
+                    default: {
+                      description: "example",
+                      content: {
+                        "application/json": {
+                          examples: { named: { $ref: "#/components/examples/named" } },
+                        },
+                      },
+                    },
                   },
                 },
               },
-            } },
-          },
-        } as any,
-        handlers: () => ({}),
-      }],
+            },
+          } as any,
+          handlers: () => ({}),
+        },
+      ],
     })().listen(0);
     const request = (pathname: string, method = "GET") =>
       fetch(`http://localhost:${server.port}${pathname}`, { method });
@@ -1257,10 +1393,10 @@ describe("OpenAPI request and schema support", () => {
       expect((await request("/files/archive", "HEAD")).status).toBe(202);
       expect((await request("/teams/sales/members/1", "HEAD")).status).toBe(404);
       expect((await request("/files/archive", "OPTIONS")).status).toBe(204);
-      const mock = await request("/simulation/info");
+      const mock = await request("/_simulation/info");
       expect(mock.status).toBe(200);
       expect(await mock.json()).toEqual({ referenced: true });
-      const invalid = await request("/simulation/info?extra=1");
+      const invalid = await request("/_simulation/info?extra=1");
       expect(invalid.status).toBe(400);
       expect(await invalid.json()).toMatchObject({ err: [{ path: ["query", "extra"] }] });
     } finally {
@@ -1273,23 +1409,29 @@ describe("OpenAPI request and schema support", () => {
       operationId,
       responses: { 200: { description: "ok", content: { [contentType]: { schema: { type } } } } },
     });
-    const document = (paths: Record<string, unknown>) => ({
-      openapi: "3.1.0", info: { title: "Compatibility", version: "1" }, paths,
-    }) as any;
+    const document = (paths: Record<string, unknown>) =>
+      ({
+        openapi: "3.1.0",
+        info: { title: "Compatibility", version: "1" },
+        paths,
+      }) as any;
     const server = await createFoundationSimulationServer({
-      openapi: [{
-        document: document({
-          "/skip": { get: operation("skip", "text/plain", "string") },
-          "/broken": { get: operation("broken", "application/json", "string") },
-        }),
-        handlers: () => ({
-          skip: (_parsed, _req, _res, next) => next(),
-          broken: (_parsed, _req, res) => res.type("json").send("unquoted"),
-        }),
-      }, {
-        document: document({ "/skip": { get: operation("send", "application/json", "object") } }),
-        handlers: () => ({ send: () => ({ status: 200, json: { second: true } }) }),
-      }],
+      openapi: [
+        {
+          document: document({
+            "/skip": { get: operation("skip", "text/plain", "string") },
+            "/broken": { get: operation("broken", "application/json", "string") },
+          }),
+          handlers: () => ({
+            skip: (_parsed, _req, _res, next) => next(),
+            broken: (_parsed, _req, res) => res.type("json").send("unquoted"),
+          }),
+        },
+        {
+          document: document({ "/skip": { get: operation("send", "application/json", "object") } }),
+          handlers: () => ({ send: () => ({ status: 200, json: { second: true } }) }),
+        },
+      ],
     })().listen(0);
     try {
       const fallback = await fetch(`http://localhost:${server.port}/skip//`);
@@ -1297,7 +1439,9 @@ describe("OpenAPI request and schema support", () => {
       expect(await fallback.json()).toEqual({ second: true });
       const invalid = await fetch(`http://localhost:${server.port}/broken`);
       expect(invalid.status).toBe(502);
-      expect(await invalid.json()).toMatchObject({ err: [{ message: "Invalid JSON response body" }] });
+      expect(await invalid.json()).toMatchObject({
+        err: [{ message: "Invalid JSON response body" }],
+      });
     } finally {
       await server.ensureClose();
     }
@@ -1306,22 +1450,28 @@ describe("OpenAPI request and schema support", () => {
   test("maps quoted OpenAPI path parameter names and escapes literal Express syntax", async () => {
     const server = createFoundationSimulationServer({
       port: 0,
-      openapi: [{
-        document: {
-          openapi: "3.1.0",
-          info: { title: "Parameter API", version: "1" },
-          paths: {
-            "/ids/{user-id}+active": {
-              get: {
-                operationId: "getUser",
-                parameters: [{ name: "user-id", in: "path", required: true, schema: { type: "string" } }],
-                responses: { "200": { description: "ok" } },
+      openapi: [
+        {
+          document: {
+            openapi: "3.1.0",
+            info: { title: "Parameter API", version: "1" },
+            paths: {
+              "/ids/{user-id}+active": {
+                get: {
+                  operationId: "getUser",
+                  parameters: [
+                    { name: "user-id", in: "path", required: true, schema: { type: "string" } },
+                  ],
+                  responses: { "200": { description: "ok" } },
+                },
               },
             },
-          },
-        } as any,
-        handlers: () => ({ getUser: (parsed) => ({ status: 200, json: { id: parsed.params["user-id"] } }) }),
-      }],
+          } as any,
+          handlers: () => ({
+            getUser: (parsed) => ({ status: 200, json: { id: parsed.params["user-id"] } }),
+          }),
+        },
+      ],
     })();
     const listening = await server.listen(0);
     try {
@@ -1336,49 +1486,61 @@ describe("OpenAPI request and schema support", () => {
   test("advertises machine-readable simulation info from API responses", async () => {
     const server = createFoundationSimulationServer({
       port: 0,
-      openapi: [{
-        document: {
-          openapi: "3.1.0",
-          info: { title: "Discovery API", version: "1.0.0" },
-          paths: {
-            "/handled": {
-              get: {
-                operationId: "handled",
-                responses: { "200": { description: "Handled" } },
-              },
-            },
-            "/generated": {
-              get: {
-                operationId: "generated",
-                responses: { "200": { description: "Generated" } },
-              },
-            },
-            "/created": {
-              get: {
-                operationId: "created",
-                responses: {
-                  "201": {
-                    description: "Created",
-                    content: { "application/json": { example: { state: "created" } } },
+      openapi: [
+        {
+          document: {
+            openapi: "3.1.0",
+            info: { title: "Discovery API", version: "1.0.0" },
+            paths: {
+              "/simulation/info": {
+                get: {
+                  responses: {
+                    200: {
+                      description: "Simulated operation",
+                      content: { "application/json": { example: { source: "api" } } },
+                    },
                   },
-                  "202": {
-                    description: "Accepted",
-                    content: { "application/json": { example: { state: "queued" } } },
+                },
+              },
+              "/handled": {
+                get: {
+                  operationId: "handled",
+                  responses: { "200": { description: "Handled" } },
+                },
+              },
+              "/generated": {
+                get: {
+                  operationId: "generated",
+                  responses: { "200": { description: "Generated" } },
+                },
+              },
+              "/created": {
+                get: {
+                  operationId: "created",
+                  responses: {
+                    "201": {
+                      description: "Created",
+                      content: { "application/json": { example: { state: "created" } } },
+                    },
+                    "202": {
+                      description: "Accepted",
+                      content: { "application/json": { example: { state: "queued" } } },
+                    },
                   },
                 },
               },
             },
-          },
-        } as any,
-        handlers: () => ({
-          handled: () => ({ status: 200, json: { source: "handler" } }),
-        }),
-      }],
+          } as any,
+          handlers: () => ({
+            handled: () => ({ status: 200, json: { source: "handler" } }),
+          }),
+        },
+      ],
     })();
 
     const listening = await server.listen(0);
     const baseUrl = `http://localhost:${listening.port}`;
-    const expectedLink = '</simulation/info>; rel="describedby"; type="application/json"';
+    const expectedLink = '</_simulation/info>; rel="describedby"; type="application/json"';
 
     try {
       const apiResponse = await fetch(`${baseUrl}/handled`, {
@@ -1387,18 +1549,21 @@ describe("OpenAPI request and schema support", () => {
       expect(apiResponse.headers.get("link")).toBe(expectedLink);
       expect(apiResponse.headers.get("access-control-expose-headers")).toContain("Link");
       expect(await apiResponse.json()).toEqual({ source: "handler" });
+      const simulationApiResponse = await fetch(`${baseUrl}/simulation/info`);
+      expect(await simulationApiResponse.json()).toEqual({ source: "api" });
+      expect((await fetch(`${baseUrl}/simulation`)).status).toBe(404);
 
-      const infoResponse = await fetch(`${baseUrl}/simulation/info`);
+      const infoResponse = await fetch(`${baseUrl}/_simulation/info`);
       expect(infoResponse.headers.get("link")).toBe(expectedLink);
       const info = await infoResponse.json();
       expect(info).toMatchObject({
         version: 1,
-        dashboard: "/",
-      routes: expect.arrayContaining([
+        dashboard: "/_simulation",
+        routes: expect.arrayContaining([
           expect.objectContaining({
             method: "GET",
             path: "/handled",
-            detailUrl: "/simulation/GET/handled",
+            detailUrl: "/_simulation/GET/handled",
             operationId: "handled",
             behavior: "handler-backed",
             validation: true,
@@ -1422,7 +1587,7 @@ describe("OpenAPI request and schema support", () => {
       expect(defaultGenerated.status).toBe(201);
       expect(await defaultGenerated.json()).toEqual({ state: "created" });
 
-      await fetch(`${baseUrl}/simulation`, {
+      await fetch(`${baseUrl}/_simulation`, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ "get:/created": "202" }),
@@ -1431,8 +1596,10 @@ describe("OpenAPI request and schema support", () => {
       expect(selectedGenerated.status).toBe(202);
       expect(await selectedGenerated.json()).toEqual({ state: "queued" });
 
-      const operationResponse = await fetch(`${baseUrl}/simulation/GET/handled`);
-      const operationDetails = await operationResponse.json() as { contract: { documentUrl: string } };
+      const operationResponse = await fetch(`${baseUrl}/_simulation/GET/handled`);
+      const operationDetails = (await operationResponse.json()) as {
+        contract: { documentUrl: string };
+      };
       expect(operationDetails).toMatchObject({
         method: "GET",
         path: "/handled",
@@ -1441,7 +1608,7 @@ describe("OpenAPI request and schema support", () => {
           operationId: "handled",
           validation: true,
           request: { parameters: [] },
-          documentUrl: "/simulation/specs/openapi-1",
+          documentUrl: "/_simulation/specs/openapi-1",
         },
       });
 
@@ -1449,10 +1616,10 @@ describe("OpenAPI request and schema support", () => {
       expect(await specResponse.json()).toMatchObject({ openapi: "3.1.0" });
 
       const dashboardResponse = await fetch(baseUrl);
-      expect(await dashboardResponse.text()).toContain("/simulation/info");
-      const simulationDashboardResponse = await fetch(`${baseUrl}/simulation`);
+      expect(await dashboardResponse.text()).toContain("/_simulation/info");
+      const simulationDashboardResponse = await fetch(`${baseUrl}/_simulation`);
       expect(simulationDashboardResponse.status).toBe(200);
-      expect(await simulationDashboardResponse.text()).toContain("/simulation/info");
+      expect(await simulationDashboardResponse.text()).toContain("/_simulation/info");
     } finally {
       await listening.ensureClose();
     }
@@ -1481,16 +1648,18 @@ describe("OpenAPI request and schema support", () => {
     const listening = await server.listen(0);
     const baseUrl = `http://localhost:${listening.port}`;
     try {
-      const info = await (await fetch(`${baseUrl}/simulation/info`)).json() as RouteInventory;
+      const info = (await (await fetch(`${baseUrl}/_simulation/info`)).json()) as RouteInventory;
       const route = info.routes.find((entry) => entry.path === "/plain");
       if (!route) throw new Error("Expected the plain route in the route inventory");
       expect(route).toMatchObject({
         method: "GET",
-        detailUrl: "/simulation/GET/plain",
+        detailUrl: "/_simulation/GET/plain",
         behavior: "handler-backed",
       });
 
-      const detail = await (await fetch(`${baseUrl}${route.detailUrl}`)).json() as { contract: unknown };
+      const detail = (await (await fetch(`${baseUrl}${route.detailUrl}`)).json()) as {
+        contract: unknown;
+      };
       expect(detail.contract).toMatchObject({
         source: "zod",
         request: {
@@ -1519,32 +1688,34 @@ describe("OpenAPI request and schema support", () => {
   test("accepts scalar JSON request bodies", async () => {
     const server = createFoundationSimulationServer({
       port: 0,
-      openapi: [{
-        document: {
-          openapi: "3.1.0",
-          info: { title: "Scalar API", version: "1.0.0" },
-          paths: {
-            "/echo": {
-              post: {
-                operationId: "echo",
-                requestBody: {
-                  required: true,
-                  content: { "application/json": { schema: { type: "string" } } },
-                },
-                responses: {
-                  "200": {
-                    description: "ok",
+      openapi: [
+        {
+          document: {
+            openapi: "3.1.0",
+            info: { title: "Scalar API", version: "1.0.0" },
+            paths: {
+              "/echo": {
+                post: {
+                  operationId: "echo",
+                  requestBody: {
+                    required: true,
                     content: { "application/json": { schema: { type: "string" } } },
+                  },
+                  responses: {
+                    "200": {
+                      description: "ok",
+                      content: { "application/json": { schema: { type: "string" } } },
+                    },
                   },
                 },
               },
             },
-          },
-        } as any,
-        handlers: () => ({
-          echo: (parsed) => ({ status: 200, json: parsed.body }),
-        }),
-      }],
+          } as any,
+          handlers: () => ({
+            echo: (parsed) => ({ status: 200, json: parsed.body }),
+          }),
+        },
+      ],
     })();
 
     const listening = await server.listen(0);
@@ -1564,25 +1735,27 @@ describe("OpenAPI request and schema support", () => {
   test("preserves JSON string request bodies without parsing them twice", async () => {
     const server = createFoundationSimulationServer({
       port: 0,
-      openapi: [{
-        document: {
-          openapi: "3.1.0",
-          info: { title: "String API", version: "1.0.0" },
-          paths: {
-            "/echo": {
-              post: {
-                operationId: "echoString",
-                requestBody: {
-                  required: true,
-                  content: { "application/json": { schema: { type: "string" } } },
+      openapi: [
+        {
+          document: {
+            openapi: "3.1.0",
+            info: { title: "String API", version: "1.0.0" },
+            paths: {
+              "/echo": {
+                post: {
+                  operationId: "echoString",
+                  requestBody: {
+                    required: true,
+                    content: { "application/json": { schema: { type: "string" } } },
+                  },
+                  responses: { "200": { description: "ok" } },
                 },
-                responses: { "200": { description: "ok" } },
               },
             },
-          },
-        } as any,
-        handlers: () => ({ echoString: (parsed) => ({ status: 200, json: parsed.body }) }),
-      }],
+          } as any,
+          handlers: () => ({ echoString: (parsed) => ({ status: 200, json: parsed.body }) }),
+        },
+      ],
     })();
     const listening = await server.listen(0);
     try {
@@ -1603,24 +1776,26 @@ describe("OpenAPI request and schema support", () => {
   test("registers static routes before parameter routes and tolerates malformed cookies", async () => {
     const server = createFoundationSimulationServer({
       port: 0,
-      openapi: [{
-        document: {
-          openapi: "3.1.0",
-          info: { title: "Routing API", version: "1.0.0" },
-          paths: {
-            "/items/{id}": {
-              get: { operationId: "getItem", responses: { "200": { description: "ok" } } },
+      openapi: [
+        {
+          document: {
+            openapi: "3.1.0",
+            info: { title: "Routing API", version: "1.0.0" },
+            paths: {
+              "/items/{id}": {
+                get: { operationId: "getItem", responses: { "200": { description: "ok" } } },
+              },
+              "/items/search": {
+                get: { operationId: "searchItems", responses: { "200": { description: "ok" } } },
+              },
             },
-            "/items/search": {
-              get: { operationId: "searchItems", responses: { "200": { description: "ok" } } },
-            },
-          },
-        } as any,
-        handlers: () => ({
-          getItem: () => ({ status: 200, json: { route: "parameter" } }),
-          searchItems: () => ({ status: 200, json: { route: "static" } }),
-        }),
-      }],
+          } as any,
+          handlers: () => ({
+            getItem: () => ({ status: 200, json: { route: "parameter" } }),
+            searchItems: () => ({ status: 200, json: { route: "static" } }),
+          }),
+        },
+      ],
     })();
     const listening = await server.listen(0);
     try {
@@ -1637,23 +1812,67 @@ describe("OpenAPI request and schema support", () => {
   test("validates direct end and plain-text send responses", async () => {
     const server = createFoundationSimulationServer({
       port: 0,
-      openapi: [{
-        document: {
-          openapi: "3.1.0",
-          info: { title: "Response API", version: "1.0.0" },
-          paths: {
-            "/end": {
-              get: {
-                operationId: "endResponse",
-                responses: {
-                  "200": {
-                    description: "ok",
-                    content: {
-                      "application/json": {
-                        schema: {
-                          type: "object",
-                          required: ["ok"],
-                          properties: { ok: { type: "boolean" } },
+      openapi: [
+        {
+          document: {
+            openapi: "3.1.0",
+            info: { title: "Response API", version: "1.0.0" },
+            paths: {
+              "/end": {
+                get: {
+                  operationId: "endResponse",
+                  responses: {
+                    "200": {
+                      description: "ok",
+                      content: {
+                        "application/json": {
+                          schema: {
+                            type: "object",
+                            required: ["ok"],
+                            properties: { ok: { type: "boolean" } },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+              "/text": {
+                get: {
+                  operationId: "textResponse",
+                  responses: {
+                    "200": {
+                      description: "ok",
+                      content: { "text/plain": { schema: { type: "string" } } },
+                    },
+                  },
+                },
+              },
+              "/text-mock": {
+                get: {
+                  responses: {
+                    "200": {
+                      description: "text mock",
+                      content: {
+                        "text/plain": { schema: { type: "string" }, example: "plain mock" },
+                      },
+                    },
+                  },
+                },
+              },
+              "/json-send": {
+                get: {
+                  operationId: "jsonSend",
+                  responses: {
+                    "200": {
+                      description: "json send",
+                      content: {
+                        "application/json": {
+                          schema: {
+                            type: "object",
+                            required: ["ok"],
+                            properties: { ok: { type: "boolean" } },
+                          },
                         },
                       },
                     },
@@ -1661,56 +1880,20 @@ describe("OpenAPI request and schema support", () => {
                 },
               },
             },
-            "/text": {
-              get: {
-                operationId: "textResponse",
-                responses: {
-                  "200": {
-                    description: "ok",
-                    content: { "text/plain": { schema: { type: "string" } } },
-                  },
-                },
-              },
+          } as any,
+          handlers: () => ({
+            endResponse: (_parsed, _request, response) => {
+              response.type("application/json").end(JSON.stringify({ ok: true }));
             },
-            "/text-mock": {
-              get: {
-                responses: {
-                  "200": {
-                    description: "text mock",
-                    content: { "text/plain": { schema: { type: "string" }, example: "plain mock" } },
-                  },
-                },
-              },
+            textResponse: (_parsed, _request, response) => {
+              response.send("plain text");
             },
-            "/json-send": {
-              get: {
-                operationId: "jsonSend",
-                responses: {
-                  "200": {
-                    description: "json send",
-                    content: {
-                      "application/json": {
-                        schema: { type: "object", required: ["ok"], properties: { ok: { type: "boolean" } } },
-                      },
-                    },
-                  },
-                },
-              },
+            jsonSend: (_parsed, _request, response) => {
+              response.type("json").send(JSON.stringify({ ok: true }));
             },
-          },
-        } as any,
-        handlers: () => ({
-          endResponse: (_parsed, _request, response) => {
-            response.type("application/json").end(JSON.stringify({ ok: true }));
-          },
-          textResponse: (_parsed, _request, response) => {
-            response.send("plain text");
-          },
-          jsonSend: (_parsed, _request, response) => {
-            response.type("json").send(JSON.stringify({ ok: true }));
-          },
-        }),
-      }],
+          }),
+        },
+      ],
     })();
 
     const listening = await server.listen(0);
@@ -1740,29 +1923,36 @@ describe("OpenAPI request and schema support", () => {
   test("validates false schemas and does not apply response defaults", async () => {
     const server = createFoundationSimulationServer({
       port: 0,
-      openapi: [{
-        document: {
-          openapi: "3.1.0",
-          info: { title: "Invalid Response API", version: "1.0.0" },
-          paths: {
-            "/false": {
-              get: {
-                operationId: "falseSchema",
-                responses: { "200": { description: "never", content: { "application/json": { schema: false } } } },
+      openapi: [
+        {
+          document: {
+            openapi: "3.1.0",
+            info: { title: "Invalid Response API", version: "1.0.0" },
+            paths: {
+              "/false": {
+                get: {
+                  operationId: "falseSchema",
+                  responses: {
+                    "200": {
+                      description: "never",
+                      content: { "application/json": { schema: false } },
+                    },
+                  },
+                },
               },
-            },
-            "/default": {
-              get: {
-                operationId: "missingCount",
-                responses: {
-                  "200": {
-                    description: "count required",
-                    content: {
-                      "application/json": {
-                        schema: {
-                          type: "object",
-                          required: ["count"],
-                          properties: { count: { type: "integer", default: 1 } },
+              "/default": {
+                get: {
+                  operationId: "missingCount",
+                  responses: {
+                    "200": {
+                      description: "count required",
+                      content: {
+                        "application/json": {
+                          schema: {
+                            type: "object",
+                            required: ["count"],
+                            properties: { count: { type: "integer", default: 1 } },
+                          },
                         },
                       },
                     },
@@ -1770,13 +1960,13 @@ describe("OpenAPI request and schema support", () => {
                 },
               },
             },
-          },
-        } as any,
-        handlers: () => ({
-          falseSchema: () => ({ status: 200, json: { value: true } }),
-          missingCount: () => ({ status: 200, json: {} }),
-        }),
-      }],
+          } as any,
+          handlers: () => ({
+            falseSchema: () => ({ status: 200, json: { value: true } }),
+            missingCount: () => ({ status: 200, json: {} }),
+          }),
+        },
+      ],
     })();
     const listening = await server.listen(0);
     try {
@@ -1819,11 +2009,13 @@ describe("OpenAPI request and schema support", () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "simulacrum-openapi-startup-"));
     const outputPath = path.join(directory, "generated.ts");
     const simulator = createFoundationSimulationServer({
-      openapi: [{
-        document: typedOpenApiDocument as any,
-        handlers: () => ({}),
-        additionalOptions: { generateTypes: { outputPath } },
-      }],
+      openapi: [
+        {
+          document: typedOpenApiDocument as any,
+          handlers: () => ({}),
+          additionalOptions: { generateTypes: { outputPath } },
+        },
+      ],
     })();
 
     try {

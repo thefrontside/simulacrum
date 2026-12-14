@@ -49,9 +49,8 @@ export async function parseOpenApiSpec(
     const pathParameterAliases: Record<string, string> = {};
     const template = `${root}${path}`;
     const fullPath = openApiPathToExpressPath(template, pathParameterAliases);
-    const pathItemRecord = pathItem && typeof pathItem === "object"
-      ? pathItem as Record<string, unknown>
-      : {};
+    const pathItemRecord =
+      pathItem && typeof pathItem === "object" ? (pathItem as Record<string, unknown>) : {};
 
     const httpMethods = [
       "head",
@@ -148,12 +147,7 @@ export function openApiPathToExpressPath(
 }
 
 function isRef(obj: unknown): obj is OpenAPIV3.ReferenceObject {
-  return Boolean(
-    obj &&
-      typeof obj === "object" &&
-      "$ref" in obj &&
-      typeof obj.$ref === "string",
-  );
+  return Boolean(obj && typeof obj === "object" && "$ref" in obj && typeof obj.$ref === "string");
 }
 
 export function createOpenApiRefResolver(
@@ -233,17 +227,12 @@ function decodeFragment(fragment: string): string {
   }
 }
 
-function resolveObjectReference(
-  value: unknown,
-  resolveRef: (ref: string) => unknown,
-): unknown {
+function resolveObjectReference(value: unknown, resolveRef: (ref: string) => unknown): unknown {
   if (!isRef(value)) return value;
   return resolveRef(value.$ref) ?? value;
 }
 
-function normalizeParameter(
-  param: Record<string, any>,
-): Record<string, any> {
+function normalizeParameter(param: Record<string, any>): Record<string, any> {
   return {
     ...param,
     name: param.name,

@@ -14,12 +14,14 @@ export function applyUnevaluatedKeywords(
   const hasUnevaluatedItems = schema.unevaluatedItems !== undefined;
   if (!hasUnevaluatedProperties && !hasUnevaluatedItems) return base;
 
-  const propertySchema = hasUnevaluatedProperties && schema.unevaluatedProperties !== false
-    ? convert(schema.unevaluatedProperties)
-    : undefined;
-  const itemSchema = hasUnevaluatedItems && schema.unevaluatedItems !== false
-    ? convert(schema.unevaluatedItems)
-    : undefined;
+  const propertySchema =
+    hasUnevaluatedProperties && schema.unevaluatedProperties !== false
+      ? convert(schema.unevaluatedProperties)
+      : undefined;
+  const itemSchema =
+    hasUnevaluatedItems && schema.unevaluatedItems !== false
+      ? convert(schema.unevaluatedItems)
+      : undefined;
 
   return base.superRefine((value, ctx) => {
     if (hasUnevaluatedProperties && value && typeof value === "object" && !Array.isArray(value)) {
@@ -69,10 +71,13 @@ function collectEvaluatedProperties(
   seen.add(schema);
 
   const objectSchema = schema as Record<string, any>;
-  const properties = objectSchema.properties && typeof objectSchema.properties === "object"
-    ? objectSchema.properties as Record<string, unknown>
-    : {};
-  const patterns = Object.keys(objectSchema.patternProperties ?? {}).map((pattern) => new RegExp(pattern));
+  const properties =
+    objectSchema.properties && typeof objectSchema.properties === "object"
+      ? (objectSchema.properties as Record<string, unknown>)
+      : {};
+  const patterns = Object.keys(objectSchema.patternProperties ?? {}).map(
+    (pattern) => new RegExp(pattern),
+  );
 
   for (const name of Object.keys(value)) {
     if (name in properties || patterns.some((pattern) => pattern.test(name))) evaluated.add(name);
@@ -99,7 +104,9 @@ function collectEvaluatedProperties(
   }
 
   if (Array.isArray(objectSchema.oneOf)) {
-    const matches = objectSchema.oneOf.filter((child: unknown) => convert(child).safeParse(value).success);
+    const matches = objectSchema.oneOf.filter(
+      (child: unknown) => convert(child).safeParse(value).success,
+    );
     if (matches.length === 1) {
       merge(evaluated, collectEvaluatedProperties(matches[0], value, convert, resolveRef, seen));
     }
@@ -180,7 +187,9 @@ function collectEvaluatedItems(
   }
 
   if (Array.isArray(arraySchema.oneOf)) {
-    const matches = arraySchema.oneOf.filter((child: unknown) => convert(child).safeParse(value).success);
+    const matches = arraySchema.oneOf.filter(
+      (child: unknown) => convert(child).safeParse(value).success,
+    );
     if (matches.length === 1) {
       merge(evaluated, collectEvaluatedItems(matches[0], value, convert, resolveRef, seen));
     }

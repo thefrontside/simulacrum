@@ -15,8 +15,8 @@ const routeDetailUrl = (base: string, route: SimulationRoute) => {
 export const generateRoutesHTML = (
   routes: SimulationRoute[],
   logs: SimulationLog[],
-  infoUrl = "/simulation/info",
-  routeDetailsPage = "/simulation",
+  infoUrl: string,
+  routeDetailsPage: string,
 ) => {
   return /* HTML */ `<!DOCTYPE html>
     <html>

@@ -16,20 +16,21 @@ export function convertArraySchema(
 
   if (prefixItems) {
     const isLegacyTuple = !Array.isArray(schema.prefixItems);
-    const restSchema = isLegacyTuple
-      ? schema.additionalItems ?? true
-      : schema.items ?? true;
+    const restSchema = isLegacyTuple ? (schema.additionalItems ?? true) : (schema.items ?? true);
     const prefixSchemas = prefixItems.map((item) => convert(item));
     const shorterTuples = Array.from({ length: prefixSchemas.length }, (_, length) =>
-      z.tuple(prefixSchemas.slice(0, length) as any)
+      z.tuple(prefixSchemas.slice(0, length) as any),
     );
     let fullTuple: any = z.tuple(prefixSchemas as any);
     if (restSchema !== false) fullTuple = fullTuple.rest(convert(restSchema));
-    arraySchema = shorterTuples.length > 0
-      ? z.union(
-          [...shorterTuples, fullTuple] as unknown as [ZodTypeAny, ZodTypeAny, ...ZodTypeAny[]],
-        )
-      : fullTuple;
+    arraySchema =
+      shorterTuples.length > 0
+        ? z.union([...shorterTuples, fullTuple] as unknown as [
+            ZodTypeAny,
+            ZodTypeAny,
+            ...ZodTypeAny[],
+          ])
+        : fullTuple;
   } else {
     arraySchema = z.array(convert(schema.items ?? true));
   }

@@ -65,7 +65,7 @@ export const simulation = <RestDocument = unknown>(
 
   return createFoundationSimulationServer<_GitHubSchema, _GitHubActions, _GitHubSelectors>({
     port: 3300, // default port
-    simulationContextPage: "/simulation",
+    simulationContextPage: "/_simulation",
     extendStore: extendStoreConfig,
     extendRouter: extendRouter(args?.extend?.extendRouter),
     openapi: openapi(

@@ -9,8 +9,21 @@ const thenKeyword = ["th", "en"].join("");
 const formatFixtureDirectory = new URL("./fixtures/openapi-format-parity/", import.meta.url);
 const formatFixtureFiles = readdirSync(fileURLToPath(formatFixtureDirectory));
 const formatsAssertedBySimulator = new Set([
-  "date", "date-time", "duration", "email", "hostname", "ipv4", "ipv6", "json-pointer",
-  "regex", "relative-json-pointer", "time", "uri", "uri-reference", "uri-template", "uuid",
+  "date",
+  "date-time",
+  "duration",
+  "email",
+  "hostname",
+  "ipv4",
+  "ipv6",
+  "json-pointer",
+  "regex",
+  "relative-json-pointer",
+  "time",
+  "uri",
+  "uri-reference",
+  "uri-template",
+  "uuid",
 ]);
 const knownSpecificationFormatGapCounts: Record<string, number> = {
   "2020-12-date-time.json": 4,
@@ -38,7 +51,9 @@ interface FormatFixtureGroup {
 }
 
 function readFormatFixture(filename: string): FormatFixtureGroup[] {
-  return JSON.parse(readFileSync(new URL(filename, formatFixtureDirectory), "utf8")) as FormatFixtureGroup[];
+  return JSON.parse(
+    readFileSync(new URL(filename, formatFixtureDirectory), "utf8"),
+  ) as FormatFixtureGroup[];
 }
 
 const parityCases: Array<{
@@ -123,7 +138,16 @@ const parityCases: Array<{
       maxContains: 2,
       uniqueItems: true,
     },
-    values: [[], ["a", 1], [1, 2], [1, 2, 3], [{ a: 1, b: 2 }, { b: 2, a: 1 }]],
+    values: [
+      [],
+      ["a", 1],
+      [1, 2],
+      [1, 2, 3],
+      [
+        { a: 1, b: 2 },
+        { b: 2, a: 1 },
+      ],
+    ],
     valid: [false, true, true, false, false],
   },
   {
@@ -139,14 +163,13 @@ const parityCases: Array<{
   },
   {
     name: "date and time formats",
-    schema: { anyOf: [{ type: "string", format: "date" }, { type: "string", format: "time" }] },
-    values: [
-      "2024-02-29",
-      "2025-02-29",
-      "23:59:59Z",
-      "12:00:00",
-      "not a date or time",
-    ],
+    schema: {
+      anyOf: [
+        { type: "string", format: "date" },
+        { type: "string", format: "time" },
+      ],
+    },
+    values: ["2024-02-29", "2025-02-29", "23:59:59Z", "12:00:00", "not a date or time"],
     valid: [true, false, true, false, false],
   },
   {
@@ -157,12 +180,14 @@ const parityCases: Array<{
   },
   {
     name: "host, address, and email formats",
-    schema: { anyOf: [
-      { type: "string", format: "hostname" },
-      { type: "string", format: "ipv4" },
-      { type: "string", format: "ipv6" },
-      { type: "string", format: "email" },
-    ] },
+    schema: {
+      anyOf: [
+        { type: "string", format: "hostname" },
+        { type: "string", format: "ipv4" },
+        { type: "string", format: "ipv6" },
+        { type: "string", format: "email" },
+      ],
+    },
     values: [
       "api.example.com",
       "-invalid.example",
@@ -177,20 +202,24 @@ const parityCases: Array<{
   },
   {
     name: "pointer and byte formats",
-    schema: { anyOf: [
-      { type: "string", format: "json-pointer" },
-      { type: "string", format: "relative-json-pointer" },
-      { type: "string", format: "byte" },
-    ] },
+    schema: {
+      anyOf: [
+        { type: "string", format: "json-pointer" },
+        { type: "string", format: "relative-json-pointer" },
+        { type: "string", format: "byte" },
+      ],
+    },
     values: ["/users/0/name", "/bad/~2escape", "2/foo", "2.5/foo", "aGVsbG8=", "not base64!"],
     valid: [true, false, true, false, true, false],
   },
   {
     name: "duration and URI-template formats",
-    schema: { anyOf: [
-      { type: "string", format: "duration" },
-      { type: "string", format: "uri-template" },
-    ] },
+    schema: {
+      anyOf: [
+        { type: "string", format: "duration" },
+        { type: "string", format: "uri-template" },
+      ],
+    },
     values: [
       "P3Y6M4DT12H30M5S",
       "P",
@@ -230,7 +259,7 @@ const parityCases: Array<{
       contentMediaType: "application/json",
       contentSchema: { type: "object", required: ["ok"] },
     },
-    values: ["not base64", "{}", "{\"ok\":true}"],
+    values: ["not base64", "{}", '{"ok":true}'],
     valid: [true, true, true],
   },
 ];
@@ -256,37 +285,66 @@ describe("JSON Schema 2020-12 conformance", () => {
     });
   }
 
-  for (const filename of formatFixtureFiles.filter((name) => name.startsWith("2020-12-") && name !== "2020-12-format-annotation.json")) {
+  for (const filename of formatFixtureFiles.filter(
+    (name) => name.startsWith("2020-12-") && name !== "2020-12-format-annotation.json",
+  )) {
     test(`JSON Schema Test Suite format vectors: ${filename}`, () => {
       const mismatches: string[] = [];
       for (const group of readFormatFixture(filename)) {
         const zodValidator = openApiSchemaToZod(group.schema);
         for (const fixture of group.tests) {
           const actual = zodValidator.safeParse(fixture.data).success;
-          const expected = typeof group.schema.format === "string" && formatsAssertedBySimulator.has(group.schema.format)
-            ? fixture.valid
-            : true;
+          const expected =
+            typeof group.schema.format === "string" &&
+            formatsAssertedBySimulator.has(group.schema.format)
+              ? fixture.valid
+              : true;
           if (actual !== expected) {
-            mismatches.push(`${group.description}: ${fixture.description} (expected ${expected}, simulator ${actual})`);
+            mismatches.push(
+              `${group.description}: ${fixture.description} (expected ${expected}, simulator ${actual})`,
+            );
           }
         }
       }
-      expect(
-        mismatches,
-        `${filename} known JSON Schema format gaps`,
-      ).toHaveLength(knownSpecificationFormatGapCounts[filename] ?? 0);
+      expect(mismatches, `${filename} known JSON Schema format gaps`).toHaveLength(
+        knownSpecificationFormatGapCounts[filename] ?? 0,
+      );
     });
   }
 
   test("JSON Schema format annotations remain non-asserting when checks are disabled", () => {
     const allFormatsDisabled = Object.fromEntries(
-      ["date", "date-time", "duration", "email", "hostname", "idn-email", "idn-hostname", "ipv4", "ipv6", "iri", "iri-reference", "json-pointer", "regex", "relative-json-pointer", "time", "uri", "uri-reference", "uri-template", "uuid"]
-        .map((format) => [format, false as const]),
+      [
+        "date",
+        "date-time",
+        "duration",
+        "email",
+        "hostname",
+        "idn-email",
+        "idn-hostname",
+        "ipv4",
+        "ipv6",
+        "iri",
+        "iri-reference",
+        "json-pointer",
+        "regex",
+        "relative-json-pointer",
+        "time",
+        "uri",
+        "uri-reference",
+        "uri-template",
+        "uuid",
+      ].map((format) => [format, false as const]),
     );
     for (const group of readFormatFixture("2020-12-format-annotation.json")) {
-      const zodValidator = openApiSchemaToZod(group.schema, { formatValidators: allFormatsDisabled });
+      const zodValidator = openApiSchemaToZod(group.schema, {
+        formatValidators: allFormatsDisabled,
+      });
       for (const fixture of group.tests) {
-        expect(zodValidator.safeParse(fixture.data).success, `${group.description}: ${fixture.description}`).toBe(fixture.valid);
+        expect(
+          zodValidator.safeParse(fixture.data).success,
+          `${group.description}: ${fixture.description}`,
+        ).toBe(fixture.valid);
       }
     }
   });

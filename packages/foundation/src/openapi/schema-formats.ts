@@ -2,10 +2,12 @@ const rfc3339Date = /^(\d{4})-(\d{2})-(\d{2})$/;
 const rfc3339Time = /^(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)(Z|([+-])(\d{2})(?::?(\d{2}))?)$/i;
 const isoTime = /^(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)(Z|([+-])(\d{2})(?::?(\d{2}))?)?$/i;
 const uriCharacters = /^[A-Za-z0-9\-._~:/?#@!$&'()*+,;=%\x5B\x5D]*$/;
-const urlPattern = /^(?:https?|ftp):\/\/(?:\S+(?::\S*)?@)?(?:(?!(?:10|127)(?:\.\d{1,3}){3})(?!(?:169\.254|192\.168)(?:\.\d{1,3}){2})(?!172\.(?:1[6-9]|2\d|3[0-1])(?:\.\d{1,3}){2})(?:[1-9]\d?|1\d\d|2[01]\d|22[0-3])(?:\.(?:1?\d{1,2}|2[0-4]\d|25[0-5])){2}(?:\.(?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-4]))|(?:(?:[a-z0-9\u{00a1}-\u{ffff}]+-)*[a-z0-9\u{00a1}-\u{ffff}]+)(?:\.(?:[a-z0-9\u{00a1}-\u{ffff}]+-)*[a-z0-9\u{00a1}-\u{ffff}]+)*(?:\.(?:[a-z\u{00a1}-\u{ffff}]{2,})))(?::\d{2,5})?(?:\/[^\s]*)?$/iu;
+const urlPattern =
+  /^(?:https?|ftp):\/\/(?:\S+(?::\S*)?@)?(?:(?!(?:10|127)(?:\.\d{1,3}){3})(?!(?:169\.254|192\.168)(?:\.\d{1,3}){2})(?!172\.(?:1[6-9]|2\d|3[0-1])(?:\.\d{1,3}){2})(?:[1-9]\d?|1\d\d|2[01]\d|22[0-3])(?:\.(?:1?\d{1,2}|2[0-4]\d|25[0-5])){2}(?:\.(?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-4]))|(?:(?:[a-z0-9\u{00a1}-\u{ffff}]+-)*[a-z0-9\u{00a1}-\u{ffff}]+)(?:\.(?:[a-z0-9\u{00a1}-\u{ffff}]+-)*[a-z0-9\u{00a1}-\u{ffff}]+)*(?:\.(?:[a-z\u{00a1}-\u{ffff}]{2,})))(?::\d{2,5})?(?:\/[^\s]*)?$/iu;
 const jsonPointer = /^(?:\/(?:[^~/]|~[01])*)*$/;
 const relativeJsonPointer = /^(?:0|[1-9]\d*)(?:#|(?:\/(?:[^~/]|~[01])*)*)$/;
-const uriTemplate = /^(?:(?:[^"'<>%\\^`{|}]|%[0-9a-f]{2})|\{[+#./;?&=,!@|]?(?:[a-z0-9_]|%[0-9a-f]{2})+(?::[1-9][0-9]{0,3}|\*)?(?:,(?:[a-z0-9_]|%[0-9a-f]{2})+(?::[1-9][0-9]{0,3}|\*)?)*\})*$/i;
+const uriTemplate =
+  /^(?:(?:[^"'<>%\\^`{|}]|%[0-9a-f]{2})|\{[+#./;?&=,!@|]?(?:[a-z0-9_]|%[0-9a-f]{2})+(?::[1-9][0-9]{0,3}|\*)?(?:,(?:[a-z0-9_]|%[0-9a-f]{2})+(?::[1-9][0-9]{0,3}|\*)?)*\})*$/i;
 
 export function validateOpenApiFormat(format: string, value: string): boolean | undefined {
   switch (format) {
@@ -28,7 +30,10 @@ export function validateOpenApiFormat(format: string, value: string): boolean | 
     case "url":
       return urlPattern.test(value);
     case "uri-template":
-      return !value.split("").some((character) => character.charCodeAt(0) <= 0x20) && uriTemplate.test(value);
+      return (
+        !value.split("").some((character) => character.charCodeAt(0) <= 0x20) &&
+        uriTemplate.test(value)
+      );
     case "email":
       return emailPattern.test(value);
     case "hostname":
@@ -53,9 +58,13 @@ export function validateOpenApiFormat(format: string, value: string): boolean | 
     case "relative-json-pointer":
       return relativeJsonPointer.test(value);
     case "byte":
-      return value.split(/\r?\n/).every((line) =>
-        line.length % 4 === 0 && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(line)
-      );
+      return value
+        .split(/\r?\n/)
+        .every(
+          (line) =>
+            line.length % 4 === 0 &&
+            /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(line),
+        );
     case "int32":
     case "int64":
       return true;
@@ -81,24 +90,43 @@ export function validateFormatBounds(
     "formatExclusiveMaximum",
   ].some((keyword) => schema[keyword] !== undefined);
   if (!hasBounds) return true;
-  if (!format || !["date", "time", "date-time", "iso-time", "iso-date-time"].includes(format)) return true;
+  if (!format || !["date", "time", "date-time", "iso-time", "iso-date-time"].includes(format))
+    return true;
 
   const compare = (bound: string): number | undefined => {
     if (format === "date") return value < bound ? -1 : value > bound ? 1 : 0;
     if (format === "date-time" || format === "iso-date-time") {
       const left = Date.parse(value);
       const right = Date.parse(bound);
-      return Number.isNaN(left) || Number.isNaN(right) ? undefined : left < right ? -1 : left > right ? 1 : 0;
+      return Number.isNaN(left) || Number.isNaN(right)
+        ? undefined
+        : left < right
+          ? -1
+          : left > right
+            ? 1
+            : 0;
     }
     if (format === "time") {
       const left = timeSeconds(value, rfc3339Time);
       const right = timeSeconds(bound, rfc3339Time);
-      return left === undefined || right === undefined ? undefined : left < right ? -1 : left > right ? 1 : 0;
+      return left === undefined || right === undefined
+        ? undefined
+        : left < right
+          ? -1
+          : left > right
+            ? 1
+            : 0;
     }
     if (format === "iso-time") {
       const left = timeSeconds(value, isoTime, false);
       const right = timeSeconds(bound, isoTime, false);
-      return left === undefined || right === undefined ? undefined : left < right ? -1 : left > right ? 1 : 0;
+      return left === undefined || right === undefined
+        ? undefined
+        : left < right
+          ? -1
+          : left > right
+            ? 1
+            : 0;
     }
     return undefined;
   };
@@ -131,11 +159,14 @@ function timeSeconds(value: string, expression: RegExp, useTimezone = true): num
   const match = expression.exec(value);
   if (!match) return undefined;
   const [, hour, minute, second, timezone, sign, zoneHour = "0", zoneMinute = "0"] = match;
-  const offset = !useTimezone || timezone?.toUpperCase() === "Z"
-    ? 0
-    : (sign === "+" ? 1 : -1) * (Number(zoneHour) * 60 + Number(zoneMinute));
-  return Date.UTC(2020, 0, 1, Number(hour), Number(minute) - offset, Number(second)) +
-    Number(`0.${second.split(".")[1] ?? "0"}`) * 1000;
+  const offset =
+    !useTimezone || timezone?.toUpperCase() === "Z"
+      ? 0
+      : (sign === "+" ? 1 : -1) * (Number(zoneHour) * 60 + Number(zoneMinute));
+  return (
+    Date.UTC(2020, 0, 1, Number(hour), Number(minute) - offset, Number(second)) +
+    Number(`0.${second.split(".")[1] ?? "0"}`) * 1000
+  );
 }
 
 function validDate(value: string): boolean {
@@ -152,7 +183,8 @@ function validDate(value: string): boolean {
 }
 
 const durationPattern = /^P(?!$)((\d+Y)?(\d+M)?(\d+D)?(T(?=\d)(\d+H)?(\d+M)?(\d+S)?)?|((\d+)W)?)$/;
-const emailPattern = /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
+const emailPattern =
+  /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
 
 function validTime(value: string, expression: RegExp): boolean {
   const match = expression.exec(value);
@@ -208,21 +240,25 @@ function validUri(value: string, absolute: boolean): boolean {
 }
 
 function validHostname(value: string): boolean {
-  return /^(?=.{1,253}\.?$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[-0-9a-z]{0,61}[0-9a-z])?)*\.?$/i.test(value);
+  return /^(?=.{1,253}\.?$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[-0-9a-z]{0,61}[0-9a-z])?)*\.?$/i.test(
+    value,
+  );
 }
 
 function validIpv4(value: string): boolean {
   const parts = value.split(".");
-  return parts.length === 4 && parts.every((part) =>
-    /^\d{1,3}$/.test(part) && Number(part) <= 255
-  );
+  return parts.length === 4 && parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255);
 }
 
 function validIpv6(value: string): boolean {
-  if (!value.includes(":") || [...value].some((character) => {
-    const code = character.charCodeAt(0);
-    return code <= 0x20 || code === 0x7f;
-  })) return false;
+  if (
+    !value.includes(":") ||
+    [...value].some((character) => {
+      const code = character.charCodeAt(0);
+      return code <= 0x20 || code === 0x7f;
+    })
+  )
+    return false;
   try {
     return new URL(`http://[${value}]/`).hostname.length > 0;
   } catch {

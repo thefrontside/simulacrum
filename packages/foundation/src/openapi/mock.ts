@@ -1,7 +1,12 @@
 import type { OpenApiDocument, Operation } from "./parser.ts";
 import { createOpenApiRefResolver } from "./parser.ts";
 import { defaultResponseStatus, selectResponse, selectResponseContent } from "./response.ts";
-import { createMockFaker, createSchemaSampler, type MockSchemaOptions, type PathParams } from "./mock-sampler.ts";
+import {
+  createMockFaker,
+  createSchemaSampler,
+  type MockSchemaOptions,
+  type PathParams,
+} from "./mock-sampler.ts";
 
 type MockResponse = { status: number; mock: unknown; contentType?: string };
 type MockResponseBuilder = (params: PathParams) => MockResponse;
@@ -65,7 +70,11 @@ function prepareMockResponse(
   }
 
   const sample = createSchemaSampler(faker, mediaType.entry.schema, resolveRef, examples, options);
-  return (params) => ({ status: statusCode, mock: sample(params), contentType: mediaType.mediaType });
+  return (params) => ({
+    status: statusCode,
+    mock: sample(params),
+    contentType: mediaType.mediaType,
+  });
 }
 
 function* responseExamples(

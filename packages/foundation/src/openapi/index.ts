@@ -96,9 +96,10 @@ export function buildRequestValidators(
 
   const body = requestBodySchema(operation);
   const queryParameters = grouped.get("query") ?? [];
-  const freeFormQuery = [...queryParameters].reverse().find(
-    (parameter) => parameter.schema?.additionalProperties !== undefined,
-  )?.schema.additionalProperties;
+  const freeFormQuery = [...queryParameters]
+    .reverse()
+    .find((parameter) => parameter.schema?.additionalProperties !== undefined)
+    ?.schema.additionalProperties;
   const extraQuerySchema = openApiSchemaToZod(freeFormQuery ?? false, schemaOptions);
 
   return {
@@ -116,11 +117,12 @@ export function buildRequestValidators(
         if (queryParameters.some((parameter) => consumesQueryKey(parameter, name))) continue;
         const result = extraQuerySchema.safeParse(value);
         if (result.success) parsed.query[name] = result.data;
-        else issues.push({
-          code: "custom",
-          path: ["query", name],
-          message: freeFormQuery ? "Invalid query parameter" : "Unexpected query parameter",
-        });
+        else
+          issues.push({
+            code: "custom",
+            path: ["query", name],
+            message: freeFormQuery ? "Invalid query parameter" : "Unexpected query parameter",
+          });
       }
 
       for (const [location, locationParameters] of grouped) {
@@ -142,26 +144,26 @@ export function buildRequestValidators(
 
         const result = z.object(shape).passthrough().safeParse(values);
         if (!result.success) {
-          issues.push(...result.error.issues.map((issue) => ({
-            ...issue,
-            path: [location, ...issue.path],
-          })));
+          issues.push(
+            ...result.error.issues.map((issue) => ({
+              ...issue,
+              path: [location, ...issue.path],
+            })),
+          );
         } else {
           parsed[location] = result.data as Record<string, unknown>;
         }
       }
 
       if (body) {
-        const bodyResult = parseRequestBody(
-          body,
-          input.body,
-          input.contentType,
-          schemaOptions,
-        );
-        if (!bodyResult.success) issues.push(...bodyResult.error.issues.map((issue) => ({
-          ...issue,
-          path: ["body", ...issue.path],
-        })));
+        const bodyResult = parseRequestBody(body, input.body, input.contentType, schemaOptions);
+        if (!bodyResult.success)
+          issues.push(
+            ...bodyResult.error.issues.map((issue) => ({
+              ...issue,
+              path: ["body", ...issue.path],
+            })),
+          );
         else parsed.body = bodyResult.data;
       }
 
@@ -179,13 +181,13 @@ function consumesQueryKey(parameter: any, name: string): boolean {
     return name.startsWith(`${parameter.name}[`) && name.endsWith("]");
   }
   const style = parameter.style ?? "form";
-  return (parameter.explode ?? style === "form") && Object.hasOwn(parameter.schema?.properties ?? {}, name);
+  return (
+    (parameter.explode ?? style === "form") &&
+    Object.hasOwn(parameter.schema?.properties ?? {}, name)
+  );
 }
 
-function openParameterSchema(
-  parameter: any,
-  options: SchemaOptions,
-): ZodTypeAny {
+function openParameterSchema(parameter: any, options: SchemaOptions): ZodTypeAny {
   const schema = parameter.content
     ? selectContent(parameter.content, undefined)?.entry?.schema
     : parameter.schema;
@@ -214,12 +216,14 @@ function parseRequestBody(
     }
     return {
       success: false,
-      error: new z.ZodError([{
-        code: "custom",
-        input: undefined,
-        path: [],
-        message: `Unsupported request content type: ${contentType ?? "missing"}`,
-      }]),
+      error: new z.ZodError([
+        {
+          code: "custom",
+          input: undefined,
+          path: [],
+          message: `Unsupported request content type: ${contentType ?? "missing"}`,
+        },
+      ]),
     };
   }
 
@@ -227,12 +231,14 @@ function parseRequestBody(
   if (value === undefined && body.required) {
     return {
       success: false,
-      error: new z.ZodError([{
-        code: "custom",
-        input: undefined,
-        path: [],
-        message: "Request body is required",
-      }]),
+      error: new z.ZodError([
+        {
+          code: "custom",
+          input: undefined,
+          path: [],
+          message: "Request body is required",
+        },
+      ]),
     };
   }
 
@@ -252,7 +258,7 @@ function parseRequestBody(
 function readParameterValue(parameter: any, source: Record<string, unknown>): unknown {
   const name = parameterName(parameter);
   const style = parameter.style ?? defaultStyle(parameter.in);
-  const explode = parameter.explode ?? (style === "form");
+  const explode = parameter.explode ?? style === "form";
   if (parameter.content) {
     const raw = source[name];
     return parseContentValue(raw, selectContent(parameter.content, undefined)?.mediaType);
@@ -331,7 +337,8 @@ function splitValue(value: unknown, delimiter: string): unknown[] {
 
 function parseObject(value: unknown, delimiter: string): Record<string, unknown> | undefined {
   if (value === undefined) return undefined;
-  if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
+  if (value && typeof value === "object" && !Array.isArray(value))
+    return value as Record<string, unknown>;
   if (typeof value !== "string") return undefined;
 
   const parts = value.split(delimiter);
@@ -363,7 +370,8 @@ function parseContentValue(
 }
 
 function parseMultipart(value: Buffer, contentType: string | undefined): Record<string, unknown> {
-  const boundary = contentType?.match(/boundary=(?:"([^"]+)"|([^;]+))/i)?.[1] ??
+  const boundary =
+    contentType?.match(/boundary=(?:"([^"]+)"|([^;]+))/i)?.[1] ??
     contentType?.match(/boundary=(?:"([^"]+)"|([^;]+))/i)?.[2];
   if (!boundary) return {};
 
@@ -407,7 +415,9 @@ function selectContent(
   if (!content) return undefined;
   const normalized = normalizeMediaType(contentType);
   if (normalized) {
-    const exact = Object.entries(content).find(([mediaType]) => normalizeMediaType(mediaType) === normalized);
+    const exact = Object.entries(content).find(
+      ([mediaType]) => normalizeMediaType(mediaType) === normalized,
+    );
     if (exact) return { mediaType: exact[0], entry: exact[1] };
 
     const wildcard = Object.entries(content).find(([mediaType]) => {
@@ -418,7 +428,9 @@ function selectContent(
     return undefined;
   }
 
-  const preferred = Object.entries(content).find(([mediaType]) => normalizeMediaType(mediaType) === "application/json");
+  const preferred = Object.entries(content).find(
+    ([mediaType]) => normalizeMediaType(mediaType) === "application/json",
+  );
   const first = preferred ?? Object.entries(content)[0];
   return first ? { mediaType: first[0], entry: first[1] } : undefined;
 }
