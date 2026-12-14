@@ -1,7 +1,7 @@
 import type { SimulationLog, SimulationRoute } from "./store/schema.ts";
 
 const responseSubmit = (routeId: string, response: number) => /* HTML */ `<form
-  action=""
+  action="/_simulation"
   method="post"
 >
   <input type="submit" name="${routeId}" value="${response}" />

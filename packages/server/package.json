@@ -66,6 +66,7 @@
   "scripts": {
     "build": "tsdown",
     "clean": "echo skip",
+    "dev": "NODE_OPTIONS=--conditions=development node --watch ./example/simulation-graph.ts --watch",
     "lint": "oxlint",
     "prepack": "pnpm run build",
     "test": "node --test-timeout=60000 --test test/*.test.ts",
@@ -81,10 +82,14 @@
     "chokidar": "^5.0.0",
     "ctrlc-windows": "^2.2.0",
     "effection": "catalog:",
-    "picomatch": "^4.0.4"
+    "express": "catalog:",
+    "picomatch": "^4.0.4",
+    "ws": "catalog:"
   },
   "devDependencies": {
     "@simulacrum/foundation-simulator": "workspace:^",
-    "@types/picomatch": "^4.0.3"
+    "@types/express": "catalog:",
+    "@types/picomatch": "^4.0.3",
+    "@types/ws": "catalog:"
   }
 }

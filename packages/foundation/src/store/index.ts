@@ -3,6 +3,8 @@ import type { AnyState, StoreUpdater, Operation } from "starfx";
 import { parallel, take, select, createStore, createSelector, createApi } from "starfx";
 import { updateStore, createThunks, mdw } from "starfx";
 
+const MAX_SIMULATION_LOG_ENTRIES = 5000;
+
 type StoreThunks = ReturnType<typeof createThunks>;
 type GeneratedSchema<ExtendedSimulationSchema> = ReturnType<
   typeof generateSchemaWithInputSlices<ExtendedSimulationSchema>
@@ -161,8 +163,15 @@ export function createSimulationStore<
   }>("simulationLog", function* (ctx, next) {
     const { method, url, query, body } = ctx.payload;
     const timestamp = Date.now();
+    const existingLogIds = Object.keys(schema.simulationLogs.selectTable(store.getState())).sort(
+      (left, right) => Number(left) - Number(right),
+    );
+    const expiredLogIds = existingLogIds.slice(
+      0,
+      Math.max(0, existingLogIds.length - MAX_SIMULATION_LOG_ENTRIES + 1),
+    );
 
-    yield* schema.update(
+    yield* schema.update([
       schema.simulationLogs.add({
         [timestamp]: {
           timestamp,
@@ -171,7 +180,8 @@ export function createSimulationStore<
           meta: { method, url, query, body },
         },
       }),
-    );
+      ...(expiredLogIds.length ? [schema.simulationLogs.remove(expiredLogIds)] : []),
+    ]);
 
     // attempt to increment `route.calls`
     const id = `${method.toLowerCase()}:${url}`;

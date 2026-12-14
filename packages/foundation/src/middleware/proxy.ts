@@ -15,7 +15,6 @@ export function apiProxy(
     logger: console,
     // secure: false,
     changeOrigin: true, // needed for virtual hosted sites
-    ws: true,
     target: proxyAndSave,
     /**
      * IMPORTANT: avoid res.end being called automatically
