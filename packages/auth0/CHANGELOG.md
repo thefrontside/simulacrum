@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.14.0]
+
+- [`2a67e64`](https://github.com/thefrontside/simulacrum/commit/2a67e649a2817695c0bc32b492edd68122d3a328) ([#380](https://github.com/thefrontside/simulacrum/pull/380) by [@daaain](https://github.com/thefrontside/simulacrum/../../daaain)) Add a store-backed subset of the Management API (`/api/v2/users`, `/api/v2/users-by-email`, `/api/v2/tickets/password-change`) plus a `/lo/reset` page to redeem password-change tickets. Users now carry `email_verified` (default `true` for seeded users), which the tokens and `/userinfo` report. In the authorization code flow, actions now see the `/authorize` query as `event.request.query`, as in Auth0.
+- [`7549297`](https://github.com/thefrontside/simulacrum/commit/7549297a0777deeeaee6491a1be2230a7157c0fd) ([#383](https://github.com/thefrontside/simulacrum/pull/383) by [@daaain](https://github.com/thefrontside/simulacrum/../../daaain)) Add signup: `/authorize` forwards `screen_hint` and `login_hint` to `/login`, which renders a signup form for `screen_hint=signup` and prefills the email from `login_hint`. The form posts to a new `/dbconnections/signup` endpoint that adds the user to the store, then logs them in. Set `disableSignup: true` to turn it off.
+- [`1076983`](https://github.com/thefrontside/simulacrum/commit/107698350b469979a87fea671d3dfb01c314777b) ([#379](https://github.com/thefrontside/simulacrum/pull/379) by [@daaain](https://github.com/thefrontside/simulacrum/../../daaain)) Run Auth0 post-login Actions through the new `actions` option. Users can carry `user_metadata`, `app_metadata` and `logins_count` (seeded via `initialState`), which actions read from `event.user` and update with `api.user.setUserMetadata` and `api.user.setAppMetadata`.
+
+### Enhancements
+
+- [`7d2706f`](https://github.com/thefrontside/simulacrum/commit/7d2706f6d1106d62f67f6fec2ee2ad53ebbc6259) ([#391](https://github.com/thefrontside/simulacrum/pull/391) by [@jbolda](https://github.com/thefrontside/simulacrum/../../jbolda)) Use Foundation's shared CLI options and Router export in Auth0. Enables usage of `--delay-responses` or `DELAY_RESPONSES` to simulate response latency with a single value or a range such as `100-300` ms. Programmatic callers can pass a number or a `{ minimum, maximum }` range to `simulation()`.
+- [`1e601b0`](https://github.com/thefrontside/simulacrum/commit/1e601b0a353e72ce81e2735c7ab958ab0463a141) ([#384](https://github.com/thefrontside/simulacrum/pull/384) by [@jbolda](https://github.com/thefrontside/simulacrum/../../jbolda)) Migrate to `@bomb.sh/router` which allows us to normalize our config, CLI args, and environment variable handling.
+  Possibly breaking: We now discover `auth0Simulator.config.json` or accept a path to a JSON config file through the `--config` / `-c` CLI option or `CONFIG` environment variable. We also adjusted the accepted configuration to `clientID` where `ID` is capitalized to align with Auth0 usage. The legacy `clientId` used in some situations now produces an error in configuration.
+
+### Dependencies
+
+- [`1e601b0`](https://github.com/thefrontside/simulacrum/commit/1e601b0a353e72ce81e2735c7ab958ab0463a141) ([#384](https://github.com/thefrontside/simulacrum/pull/384) by [@jbolda](https://github.com/thefrontside/simulacrum/../../jbolda)) Update to `zod` to v4.
+- [`b00a8d0`](https://github.com/thefrontside/simulacrum/commit/b00a8d0f8b94f8eeca06c5824ba842d2d6692908) ([#387](https://github.com/thefrontside/simulacrum/pull/387) by [@jbolda](https://github.com/thefrontside/simulacrum/../../jbolda)) Use the workspace catalog for `@faker-js/faker` v10.6.0 in Auth0 and GitHub API.
+
 ## \[0.13.1]
 
 - [`d4edee7`](https://github.com/thefrontside/simulacrum/commit/d4edee78aed5b00636b4c38031e8085c4830998d) ([#375](https://github.com/thefrontside/simulacrum/pull/375) by [@joergjaeckel](https://github.com/thefrontside/simulacrum/../../joergjaeckel)) Include kid (`JWKS.keys[0].kid`) in `SignJWT().setProtectedHeader()` for `access_token` and `id_token` so clients performing JWKS-based signature verification can find the correct public key.

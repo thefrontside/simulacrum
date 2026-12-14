@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.12.0]
+
+### New Features
+
+- [`bf753d1`](https://github.com/thefrontside/simulacrum/commit/bf753d1a726df04fc2bc377817ace39a10ab64d8) ([#397](https://github.com/thefrontside/simulacrum/pull/397) by [@jbolda](https://github.com/thefrontside/simulacrum/../../jbolda)) Add a `dashboard` option to serve `index.html` and static assets from a local build directory, with support for direct links to client-side routes. Without it, `/` still returns shared-data JSON. Custom dashboards can read `startup`, `waitFor`, and `restart` dependencies from `/status` and subscribe to live graph status and shared data over the `/events` WebSocket.
+
+### Enhancements
+
+- [`67eab6d`](https://github.com/thefrontside/simulacrum/commit/67eab6debbe8a2ba48c9bf8906d647b37f52729e) ([#394](https://github.com/thefrontside/simulacrum/pull/394) by [@jbolda](https://github.com/thefrontside/simulacrum/../../jbolda)) Add `waitFor` in service graph which will control dependency ordering, but will not have a hard dependency requirement like `startup`. `startup` also always includes a service such as when using `subset`, but `waitFor` does not.
+
+### Bug Fixes
+
+- [`bdf1e49`](https://github.com/thefrontside/simulacrum/commit/bdf1e491d41c522f1c6bf0cf16b00ae9bdae2c3d) ([#398](https://github.com/thefrontside/simulacrum/pull/398) by [@jbolda](https://github.com/thefrontside/simulacrum/../../jbolda)) Shut down foreground service graphs gracefully on Ctrl+C on POSIX, including while services are still starting.
+- [`8b1905f`](https://github.com/thefrontside/simulacrum/commit/8b1905f4b64c21010e9b1c9e88dc7f98a3a06d14) ([#396](https://github.com/thefrontside/simulacrum/pull/396) by [@jbolda](https://github.com/thefrontside/simulacrum/../../jbolda)) Allow port assignment when defining the service graph. A synchronous or asynchronous `allocatePorts` function can choose ports for the services and the configured control plane. This is particularly useful when running a service graph in multiple worktrees.
+
 ## [0.11.0]
 
 ### Enhancements
