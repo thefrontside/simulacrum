@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.9.0]
+
+### New Features
+
+- [`bf753d1`](https://github.com/thefrontside/simulacrum/commit/bf753d1a726df04fc2bc377817ace39a10ab64d8) ([#397](https://github.com/thefrontside/simulacrum/pull/397) by [@jbolda](https://github.com/thefrontside/simulacrum/../../jbolda)) Expose the full simulator store state as JSON at `GET /_simulation/state` and as live snapshots over the `/_simulation/events` WebSocket. Routes and request logs are included in the state, with logs capped at 5,000 entries.
+
+### Enhancements
+
+- [`7d2706f`](https://github.com/thefrontside/simulacrum/commit/7d2706f6d1106d62f67f6fec2ee2ad53ebbc6259) ([#391](https://github.com/thefrontside/simulacrum/pull/391) by [@jbolda](https://github.com/thefrontside/simulacrum/../../jbolda)) Add the `/cli` entry point with `foundationCLI` and `foundationCLIOptions` for sharing `--port` (`-p`) and `--protocol` across simulator commands. Use `--delay-responses` or `DELAY_RESPONSES` to simulate response latency with a single value or a range such as `100-300` ms. Programmatic callers can pass a number or a `{ minimum, maximum }` range to `simulation()`. `runFoundationCLI` reads the process arguments and environment and handles execution, help, version output, and validation errors. The `/router` entry point re-exports `@bomb.sh/router` 0.8.1 for composing custom commands.
+
+### Bug Fixes
+
+- [`8b1905f`](https://github.com/thefrontside/simulacrum/commit/8b1905f4b64c21010e9b1c9e88dc7f98a3a06d14) ([#396](https://github.com/thefrontside/simulacrum/pull/396) by [@jbolda](https://github.com/thefrontside/simulacrum/../../jbolda)) Allow port assignment when defining the service graph. A synchronous or asynchronous `allocatePorts` function can choose ports for the services and the configured control plane. This is particularly useful when running a service graph in multiple worktrees.
+
 ## \[0.8.0]
 
 ### Enhancements

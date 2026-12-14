@@ -63,7 +63,7 @@ importers:
         specifier: 'catalog:'
         version: 10.6.0
       '@simulacrum/foundation-simulator':
-        specifier: ^0.8.0
+        specifier: ^0.9.0
         version: link:../foundation
       assert-ts:
         specifier: ^0.3.4
@@ -178,7 +178,7 @@ importers:
         specifier: ^10.9.1
         version: 10.11.0(graphql@16.13.2)
       '@simulacrum/foundation-simulator':
-        specifier: ^0.8.0
+        specifier: ^0.9.0
         version: link:../foundation
       assert-ts:
         specifier: ^0.3.4
