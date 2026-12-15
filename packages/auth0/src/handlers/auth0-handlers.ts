@@ -4,19 +4,22 @@ import type { Auth0Configuration, QueryParams, ResponseModes } from "../types.ts
 import { createLoginRedirectHandler } from "./login-redirect.ts";
 import { createWebMessageHandler } from "./web-message.ts";
 import { loginView } from "../views/login.ts";
-import { createTokens } from "./oauth-handlers.ts";
+import { AccessDeniedError, createTokens } from "./oauth-handlers.ts";
+import { createActionsRunner } from "../actions/actions-runner.ts";
 import { assert } from "assert-ts";
 import { stringify } from "querystring";
-import { encode } from "base64-url";
 import { userNamePasswordForm } from "../views/username-password.ts";
 import { decodeJwt as decodeToken } from "jose";
-import { createPersonQuery } from "./utils.ts";
+import { createPersonQuery, encodeCode } from "./utils.ts";
+import { faker } from "@faker-js/faker";
+import { auth0UserSchema } from "../store/entities.ts";
 
 export type Routes =
   | "/heartbeat"
   | "/authorize"
   | "/login"
   | "/usernamepassword/login"
+  | "/dbconnections/signup"
   | "/login/callback"
   | "/oauth/token"
   | "/v2/logout"
@@ -44,6 +47,7 @@ export const createAuth0Handlers = (
   debug: boolean,
 ): Record<Routes, RequestHandler> => {
   let { audience, scope, clientID, rulesDirectory } = options;
+  let actionsRunner = createActionsRunner(options.actions);
   let personQuery = createPersonQuery(simulationStore);
 
   let authorizeHandlers: Record<ResponseModes, RequestHandler> = {
@@ -70,6 +74,18 @@ export const createAuth0Handlers = (
 
       assert(!!req.session, "no session");
 
+      // Auth0 shows an authorization code login's Actions the /authorize query, not /oauth/token's
+      let nonce = req.query.nonce;
+      if (typeof nonce === "string" && nonce) {
+        simulationStore.store.dispatch(
+          simulationStore.actions.batchUpdater([
+            simulationStore.schema.sessions.patch({
+              [nonce]: { nonce, authorizeQuery: req.query as Record<string, unknown> },
+            }),
+          ]),
+        );
+      }
+
       if (currentUser) {
         // the request is a silent login.
         // We fake an existing login by
@@ -92,17 +108,30 @@ export const createAuth0Handlers = (
     ["/login"]: function (req, res) {
       logger.log({ "/login": { body: req.body, query: req.query } });
       let query = req.query as QueryParams;
-      let responseClientId = query.client_id ?? clientID;
+      let responseClientID = query.client_id ?? clientID;
       let responseAudience = query.audience ?? audience;
-      assert(!!responseClientId, `no clientID assigned`);
+      assert(!!responseClientID, `no clientID assigned`);
+
+      let signup = !options.disableSignup && query.screen_hint === "signup";
+      // appended one by one, as URLSearchParams would join a repeated value with commas
+      let switchModeQuery = new URLSearchParams();
+      for (let [key, value] of Object.entries(req.query)) {
+        for (let item of [value].flat()) switchModeQuery.append(key, String(item));
+      }
+      if (signup) switchModeQuery.delete("screen_hint");
+      else switchModeQuery.set("screen_hint", "signup");
 
       let html = loginView({
         domain: new URL(serviceURL(req)).host,
         scope,
         redirectUri: query.redirect_uri,
-        clientID: responseClientId,
+        clientID: responseClientID,
         audience: responseAudience,
         loginFailed: false,
+        signup,
+        // a repeated login_hint arrives as an array
+        loginHint: typeof query.login_hint === "string" ? query.login_hint : undefined,
+        ...(!options.disableSignup && { switchModeUrl: `/login?${switchModeQuery}` }),
       });
 
       res.set("Content-Type", "text/html");
@@ -127,16 +156,16 @@ export const createAuth0Handlers = (
 
       if (!user) {
         let query = req.query as QueryParams;
-        let responseClientId = query.client_id ?? clientID;
+        let responseClientID = query.client_id ?? clientID;
         let responseAudience = query.audience ?? audience;
 
-        assert(!!clientID, `no clientID assigned`);
+        assert(!!responseClientID, `no clientID assigned`);
 
         let html = loginView({
           domain: new URL(serviceURL(req)).host,
           scope,
           redirectUri: query.redirect_uri,
-          clientID: responseClientId,
+          clientID: responseClientID,
           audience: responseAudience,
           loginFailed: true,
         });
@@ -160,6 +189,59 @@ export const createAuth0Handlers = (
       res.status(200).send(userNamePasswordForm(req.body));
     },
 
+    // https://auth0.com/docs/api/authentication#signup
+    ["/dbconnections/signup"]: function (req, res) {
+      logger.log({ "/dbconnections/signup": { body: { ...req.body, password: undefined } } });
+      let { email, password, name, user_metadata, connection } = req.body ?? {};
+
+      let badRequest = (code: string, description: string) => {
+        res.status(400).json({ name: "BadRequestError", code, description, statusCode: 400 });
+      };
+
+      if (options.disableSignup) {
+        return badRequest("operation_not_allowed", "Public signup is disabled");
+      }
+
+      // the simulator's passwordless connections; any other name is taken as a database connection
+      if (connection === "email" || connection === "sms") {
+        return badRequest("invalid_connection", "Connection is not a database connection");
+      }
+      if (typeof email !== "string" || !email) {
+        return badRequest("invalid_body", "Missing required property: email");
+      }
+      if (typeof password !== "string" || !password) {
+        return badRequest("invalid_body", "Missing required property: password");
+      }
+      // Auth0 answers only "Invalid sign up" here, to avoid user enumeration. The simulator
+      // keeps the code but says why, as there is nothing to hide
+      if (personQuery((person) => person.email?.toLowerCase() === email.toLowerCase())) {
+        return badRequest(
+          "invalid_signup",
+          "Invalid sign up: a user with this email already exists (Auth0 itself does not say why)",
+        );
+      }
+
+      let _id = faker.database.mongodbObjectId();
+      let parsed = auth0UserSchema.safeParse({
+        id: `auth0|${_id}`,
+        name: name ?? email,
+        email: email.toLowerCase(),
+        email_verified: false,
+        password,
+        user_metadata: user_metadata ?? undefined,
+      });
+      if (!parsed.success) {
+        return badRequest("invalid_body", parsed.error.message);
+      }
+
+      simulationStore.store.dispatch(
+        simulationStore.actions.batchUpdater([
+          simulationStore.schema.users.add({ [parsed.data.id]: parsed.data }),
+        ]),
+      );
+      res.status(200).json({ _id, email: parsed.data.email, email_verified: false });
+    },
+
     ["/login/callback"]: function (req, res) {
       let wctx = JSON.parse(req.body.wctx);
       logger.log({
@@ -174,7 +256,7 @@ export const createAuth0Handlers = (
 
       const { username } = session ?? {};
 
-      let encodedNonce = encode(`${nonce}:${username}`);
+      let encodedNonce = encodeCode(nonce, username);
 
       let qs = stringify({ code: encodedNonce, ...wctx });
 
@@ -188,18 +270,26 @@ export const createAuth0Handlers = (
       try {
         let iss = serviceURL(req);
 
-        let responseClientId: string = (req?.body?.client_id as string) ?? clientID;
+        let responseClientID: string = (req?.body?.client_id as string) ?? clientID;
         let responseAudience: string = (req?.body?.audience as string) ?? audience;
 
-        assert(!!responseClientId, "500::no clientID in options or request body");
+        assert(!!responseClientID, "500::no clientID in options or request body");
 
         let tokens = await createTokens({
           simulationStore,
           body: req.body,
           iss,
-          clientID: responseClientId,
+          clientID: responseClientID,
           audience: responseAudience,
           rulesDirectory,
+          actionsRunner,
+          request: {
+            query: req.query,
+            ip: req.ip,
+            hostname: req.hostname,
+            method: req.method,
+            user_agent: req.get("user-agent"),
+          },
           scope,
         });
 
@@ -209,7 +299,11 @@ export const createAuth0Handlers = (
           token_type: "Bearer",
         });
       } catch (error) {
-        next(error);
+        if (error instanceof AccessDeniedError) {
+          res.status(403).json({ error: "access_denied", error_description: error.message });
+        } else {
+          next(error);
+        }
       }
     },
 
@@ -249,7 +343,7 @@ export const createAuth0Handlers = (
         given_name: user.name,
         family_name: user.name,
         email: user.email,
-        email_verified: true,
+        email_verified: user.email_verified,
         locale: "en",
         hd: "okta.com",
       };

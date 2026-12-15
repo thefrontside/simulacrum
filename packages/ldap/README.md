@@ -1,5 +1,12 @@
 # @simulacrum/ldap-simulator
 
+> **Maintenance notice:** This simulator is not actively maintained. Its LDAP
+> server depends on [`ldapjs`, which has been decommissioned][ldapjs-decommission].
+> We did not find a maintained drop-in replacement for its server API. If you are
+> interested in supporting the effort to maintain this simulator, please reach out.
+
+[ldapjs-decommission]: https://github.com/ldapjs/node-ldapjs/blob/8ffd0bc9c149088a10ec4c1ec6a18450f76ad05d/README.md
+
 Simulate an actual LDAP server for testing and development.
 
 Often you are working on software that depends on the presence of an

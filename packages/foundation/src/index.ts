@@ -6,8 +6,10 @@ import type {
   NextFunction as ExpressNextFunction,
 } from "express";
 import type { Server, IncomingMessage, ServerResponse } from "node:http";
+import { Socket } from "node:net";
 import { fdir } from "fdir";
 import fs from "node:fs";
+import { once } from "node:events";
 import path from "node:path";
 import { defu } from "defu";
 import { z } from "zod";
@@ -66,7 +68,13 @@ import { apiProxy } from "./middleware/proxy.ts";
 import { delayMiddleware } from "./middleware/delay.ts";
 import { generateRoutesHTML } from "./routeTemplate.ts";
 import { createAppServer } from "./server.ts";
+import { createDiagnosticEvents } from "./diagnostic-events.ts";
 import { sleep, type AnyState, type IdProp } from "starfx";
+export { foundationCLI, foundationCLIOptions, runFoundationCLI } from "./cli.ts";
+
+function isSimulationPath(pathname: string | undefined) {
+  return /^\/_simulation(?:\/|$)/i.test(pathname ?? "");
+}
 
 export type OpenApiHandlerResponse<Body = unknown, Status extends number = number> = {
   status: Status;
@@ -293,6 +301,8 @@ export function createFoundationSimulationServer<
 }) {
   return () => {
     let app = express().disable("x-powered-by");
+    const dashboardPage =
+      simulationContextPage === "/" ? defaultSimulationPage : simulationContextPage;
     const initializeOpenApi: (() => Promise<void>)[] = [];
     let catchAllRegistered = false;
     const openapiDocuments = new Map<string, OpenApiDocument>();
@@ -312,8 +322,12 @@ export function createFoundationSimulationServer<
       next();
     });
 
-    if (proxyAndSave) {
-      app.use(apiProxy(proxyAndSave));
+    const proxy = proxyAndSave ? apiProxy(proxyAndSave) : undefined;
+    if (proxy) {
+      app.use((req, res, next) => {
+        if (isSimulationPath(req.path)) return next();
+        return proxy(req, res, next);
+      });
     }
 
     app.use(
@@ -382,7 +396,7 @@ export function createFoundationSimulationServer<
           simulationStore.schema.simulationRoutes.patch(entries),
         ]),
       );
-      res.redirect(req.path);
+      res.redirect(dashboardPage);
     };
 
     if (extendRouter) {
@@ -650,6 +664,16 @@ export function createFoundationSimulationServer<
       if (req.method === "OPTIONS") return res.status(204).set("Content-Length", "0").end();
       return next();
     });
+    function simulationDiagnostics() {
+      return {
+        type: "snapshot",
+        state: simulationStore.store.getState(),
+      };
+    }
+
+    app.get("/_simulation/state", (_req, res) => {
+      res.status(200).json(simulationDiagnostics());
+    });
 
     app.get(simulationInfoPage, (_req, res) => {
       const routes = simulationStore.schema.simulationRoutes.selectTableAsList(
@@ -657,7 +681,7 @@ export function createFoundationSimulationServer<
       );
       res.status(200).json({
         version: 1,
-        dashboard: simulationContextPage === "/" ? defaultSimulationPage : simulationContextPage,
+        dashboard: dashboardPage,
         routes: routes
           .filter((route) => route.url !== "")
           .map((route) => ({
@@ -739,6 +763,17 @@ export function createFoundationSimulationServer<
       }));
 
     const genericAppServer = createAppServer(app, protocol);
+    const diagnosticEvents = createDiagnosticEvents(simulationStore.store, simulationDiagnostics);
+    genericAppServer.on("upgrade", (request, socket, head) => {
+      const pathname = URL.parse(request.url ?? "", "http://localhost")?.pathname;
+      if (pathname === "/_simulation/events") {
+        diagnosticEvents.upgrade(request, socket, head);
+      } else if (proxy && !isSimulationPath(pathname) && socket instanceof Socket) {
+        proxy.upgrade(request, socket, head);
+      } else if (genericAppServer.listenerCount("upgrade") === 1) {
+        socket.destroy();
+      }
+    });
 
     return {
       generateTypes: async (options: GenerateTypesOptions) => {
@@ -806,12 +841,20 @@ export function createFoundationSimulationServer<
           // but also set a callback, then they may pass the first arg as undefined
           listenArgs[0] = port;
         }
-        const server = genericAppServer.listen(...listenArgs);
+        const server = genericAppServer;
+        const callback = listenArgs.at(-1);
+        // Give each attempt its own listener so cleanup only removes that attempt's callback.
+        const onListening = typeof callback === "function" ? callback.bind(server) : undefined;
+        if (onListening) listenArgs[listenArgs.length - 1] = onListening;
 
-        if (!server.listening) {
-          await new Promise<void>((resolve) => {
-            server.once("listening", resolve);
-          });
+        try {
+          server.listen(...listenArgs);
+          if (!server.listening) {
+            await once(server, "listening");
+          }
+        } catch (error) {
+          if (onListening) server.off("listening", onListening);
+          throw error;
         }
 
         const address = server.address();
@@ -821,12 +864,15 @@ export function createFoundationSimulationServer<
             address && typeof address !== "string" && "port" in address ? address.port : undefined,
           simulationStore,
           ensureClose: async () => {
-            await new Promise<void>((resolve) => {
-              server.once("close", resolve);
-              server.closeIdleConnections();
-              server.closeAllConnections();
-              server.close();
-            });
+            await Promise.all([
+              diagnosticEvents.close(),
+              new Promise<void>((resolve) => {
+                server.once("close", resolve);
+                server.closeIdleConnections();
+                server.closeAllConnections();
+                server.close();
+              }),
+            ]);
             // it takes a bit to close the server, but there is not a method
             //  that will cleanly await that process
             await new Promise((resolve) => setTimeout(resolve, 20));

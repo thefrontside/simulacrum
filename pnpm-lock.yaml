@@ -6,9 +6,24 @@ settings:
 
 catalogs:
   default:
+    '@faker-js/faker':
+      specifier: ^10.6.0
+      version: 10.6.0
+    '@types/express':
+      specifier: ^5.0.6
+      version: 5.0.6
+    '@types/ws':
+      specifier: ^8.18.2
+      version: 8.18.2
     effection:
       specifier: ^4.0.3
       version: 4.0.3
+    express:
+      specifier: ^5.3.0
+      version: 5.3.0
+    ws:
+      specifier: ^8.23.2
+      version: 8.23.2
     zod:
       specifier: ^4
       version: 4.6.7
@@ -51,10 +66,10 @@ importers:
   packages/auth0:
     dependencies:
       '@faker-js/faker':
-        specifier: ^10.6.0
+        specifier: 'catalog:'
         version: 10.6.0
       '@simulacrum/foundation-simulator':
-        specifier: ^0.8.0
+        specifier: ^0.9.0
         version: link:../foundation
       assert-ts:
         specifier: ^0.3.4
@@ -68,11 +83,8 @@ importers:
       cors:
         specifier: ^2.8.6
         version: 2.8.6
-      cosmiconfig:
-        specifier: ^9.0.0
-        version: 9.0.1(typescript@5.8.3)
       express:
-        specifier: ^5.3.0
+        specifier: 'catalog:'
         version: 5.3.0
       html-entities:
         specifier: ^2.5.2
@@ -100,7 +112,7 @@ importers:
         specifier: ^2.8.19
         version: 2.8.19
       '@types/express':
-        specifier: ^5.0.3
+        specifier: 'catalog:'
         version: 5.0.6
       '@types/jsesc':
         specifier: ^3.0.3
@@ -119,8 +131,11 @@ importers:
 
   packages/foundation:
     dependencies:
+      '@bomb.sh/router':
+        specifier: ^0.8.1
+        version: 0.8.1
       '@faker-js/faker':
-        specifier: ^10.6.0
+        specifier: 'catalog:'
         version: 10.6.0
       cors:
         specifier: ^2.8.6
@@ -129,7 +144,7 @@ importers:
         specifier: ^6.1.7
         version: 6.1.7
       express:
-        specifier: ^5.3.0
+        specifier: 'catalog:'
         version: 5.3.0
       fdir:
         specifier: ^6.5.0
@@ -146,6 +161,9 @@ importers:
       starfx:
         specifier: ^0.16.1
         version: 0.16.1
+      ws:
+        specifier: 'catalog:'
+        version: 8.23.2
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -154,26 +172,26 @@ importers:
         specifier: ^2.8.19
         version: 2.8.19
       '@types/express':
-        specifier: ^5.0.3
+        specifier: 'catalog:'
         version: 5.0.6
+      '@types/ws':
+        specifier: 'catalog:'
+        version: 8.18.2
 
   packages/github-api:
     dependencies:
       '@faker-js/faker':
-        specifier: ^10.6.0
+        specifier: 'catalog:'
         version: 10.6.0
       '@graphql-tools/utils':
         specifier: ^10.9.1
         version: 10.11.0(graphql@16.13.2)
       '@simulacrum/foundation-simulator':
-        specifier: ^0.8.0
+        specifier: ^0.9.0
         version: link:../foundation
       assert-ts:
         specifier: ^0.3.4
         version: 0.3.4
-      express:
-        specifier: ^5.3.0
-        version: 5.3.0
       graphql:
         specifier: ^16.9.0
         version: 16.13.2
@@ -197,7 +215,7 @@ importers:
         specifier: ^9.0.1
         version: 9.0.3
       '@types/express':
-        specifier: ^5.0.6
+        specifier: 'catalog:'
         version: 5.0.6
 
   packages/ldap: {}
@@ -207,6 +225,9 @@ importers:
       '@effectionx/context-api':
         specifier: ^0.6.0
         version: 0.6.0(effection@4.0.3)
+      '@effectionx/node':
+        specifier: ^0.2.4
+        version: 0.2.4(effection@4.0.3)
       '@effectionx/process':
         specifier: ^0.8.1
         version: 0.8.1(effection@4.0.3)
@@ -219,19 +240,34 @@ importers:
       chokidar:
         specifier: ^5.0.0
         version: 5.0.0
+      ctrlc-windows:
+        specifier: ^2.2.0
+        version: 2.2.0
       effection:
         specifier: 'catalog:'
         version: 4.0.3
+      express:
+        specifier: 'catalog:'
+        version: 5.3.0
       picomatch:
         specifier: ^4.0.4
         version: 4.0.4
+      ws:
+        specifier: 'catalog:'
+        version: 8.23.2
     devDependencies:
       '@simulacrum/foundation-simulator':
         specifier: workspace:^
         version: link:../foundation
+      '@types/express':
+        specifier: 'catalog:'
+        version: 5.0.6
       '@types/picomatch':
         specifier: ^4.0.3
         version: 4.0.3
+      '@types/ws':
+        specifier: 'catalog:'
+        version: 8.18.2
 
   packages/ui: {}
 
@@ -350,6 +386,10 @@ packages:
   '@babel/types@8.0.0-rc.6':
     resolution: {integrity: sha512-p7/ABylAYlexb31wtRdIfH9L9A0Z2T/9H6zAqzqndkY2PLkvNNc580wGhp/gGKN4Sp9sQvSkhc6Oga8/O+wTyw==}
     engines: {node: ^22.18.0 || >=24.11.0}
+
+  '@bomb.sh/router@0.8.1':
+    resolution: {integrity: sha512-VCa8aT4DD0lex871dY3z48nS27VnTjlXPPSBBl8nIexvQAo8AYHajaIXEQSmHTeOG+zHWqtQiRU1k+uR03QZtQ==}
+    engines: {node: '>= 20'}
 
   '@braidai/lang@1.1.2':
     resolution: {integrity: sha512-qBcknbBufNHlui137Hft8xauQMTZDKdophmLFv05r2eNmdIv/MlPuP4TdUknHG68UdWLgVZwgxVe735HzJNIwA==}
@@ -1563,6 +1603,9 @@ packages:
     cpu: [x64]
     os: [win32]
 
+  '@standard-schema/spec@1.1.0':
+    resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
+
   '@tybys/wasm-util@0.10.2':
     resolution: {integrity: sha512-RoBvJ2X0wuKlWFIjrwffGw1IqZHKQqzIchKaadZZfnNpsAYp2mM0h36JtPCjNDAHGgYez/15uMBpfGwchhiMgg==}
 
@@ -1632,8 +1675,8 @@ packages:
   '@types/serve-static@2.2.0':
     resolution: {integrity: sha512-8mam4H1NHLtu7nmtalF7eyBH14QyOASmcxHhSfEoRyr0nP/YdoesEtU+uSRvMe96TW/HPTtkoKqQLl53N7UXMQ==}
 
-  '@types/ws@8.18.1':
-    resolution: {integrity: sha512-ThVF6DCVhA8kUGy+aazFQ4kXQ7E1Ty7A3ypFOe0IcJV8O/M511G99AW24irKrW56Wt44yG9+ij8FaqoBGkuBXg==}
+  '@types/ws@8.18.2':
+    resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
 
   '@vitest/expect@3.2.6':
     resolution: {integrity: sha512-1+7q9BtaKzEmO+fmNT3kYvoNn5Y71XWAx2Q5HRim4tTVRQVRv4uJFAQ5FbK0OPUeNP/WmVCpxYxoJdvuHVjzBQ==}
@@ -1930,15 +1973,6 @@ packages:
       typescript:
         optional: true
 
-  cosmiconfig@9.0.1:
-    resolution: {integrity: sha512-hr4ihw+DBqcvrsEDioRO31Z17x71pUYoNe/4h6Z0wB72p7MU7/9gH8Q3s12NFhHPfYBBOV3qyfUxmr/Yn3shnQ==}
-    engines: {node: '>=14'}
-    peerDependencies:
-      typescript: '>=4.9.5'
-    peerDependenciesMeta:
-      typescript:
-        optional: true
-
   cross-fetch@3.2.0:
     resolution: {integrity: sha512-Q+xVJLoGOeIMXZmbUK4HYk+69cQH6LudR0Vu/pRm2YlU/hDV9CiS0gKUMaWY5f2NeUH9C1nV3bsTlCo0FsTV1Q==}
 
@@ -2054,10 +2088,6 @@ packages:
   encodeurl@2.0.0:
     resolution: {integrity: sha512-Q0n9HRi4m6JuGIV1eFlmvJB7ZEVxu93IrMyiMsGC0lrMJMWzRgx6WGquyfQgZVb31vhGgXnfmPNNXmxnOkRBrg==}
     engines: {node: '>= 0.8'}
-
-  env-paths@2.2.1:
-    resolution: {integrity: sha512-+h1lkLKhZMTYjog1VEpJNG7NZJWcuc2DDk/qsqSTRRCOXiLjeQ1d1/udrUGhqMxUgAlwKNZ0cf2uqan5GLuS2A==}
-    engines: {node: '>=6'}
 
   error-ex@1.3.4:
     resolution: {integrity: sha512-sqQamAnR14VgCr1A618A3sGrygcpK+HEbenA/HiEAkkUwcZIIB/tgWqHFxWgOyDh4nB4JCRimh79dR5Ywc9MDQ==}
@@ -2746,8 +2776,8 @@ packages:
     engines: {node: '>=18'}
     hasBin: true
 
-  qs@6.17.0:
-    resolution: {integrity: sha512-5LK5BZ2XDHMvcUJaf0CQ5HL3aVgKbpklvByC7qLSxYkfE8COEEbJg5xCHWCTqzqi0Gs4Jn5Mv5v3R38W6edscA==}
+  qs@6.17.2:
+    resolution: {integrity: sha512-bvpC1/FAyCs9N4zOou5SfKHfyzEnDadNuspMmBKFU7enxU6Mx2DMtDhXavBs2G3SC1SpyDhJkOk5InIIMMEksw==}
     engines: {node: '>=0.6'}
 
   quansync@1.0.0:
@@ -3327,8 +3357,8 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  ws@8.20.0:
-    resolution: {integrity: sha512-sAt8BhgNbzCtgGbt2OxmpuryO63ZoDk/sqaB/znQm94T4fCEsy/yV+7CdC1kJhOU9lboAEU7R3kquuycDoibVA==}
+  ws@8.23.2:
+    resolution: {integrity: sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -3521,6 +3551,10 @@ snapshots:
     dependencies:
       '@babel/helper-string-parser': 8.0.0-rc.6
       '@babel/helper-validator-identifier': 8.0.0-rc.6
+
+  '@bomb.sh/router@0.8.1':
+    dependencies:
+      '@standard-schema/spec': 1.1.0
 
   '@braidai/lang@1.1.2': {}
 
@@ -3950,10 +3984,10 @@ snapshots:
       '@graphql-tools/utils': 10.11.0(graphql@16.13.2)
       '@whatwg-node/disposablestack': 0.0.6
       graphql: 16.13.2
-      graphql-ws: 6.0.8(graphql@16.13.2)(ws@8.20.0)
-      isomorphic-ws: 5.0.0(ws@8.20.0)
+      graphql-ws: 6.0.8(graphql@16.13.2)(ws@8.23.2)
+      isomorphic-ws: 5.0.0(ws@8.23.2)
       tslib: 2.8.1
-      ws: 8.20.0
+      ws: 8.23.2
     transitivePeerDependencies:
       - '@fastify/websocket'
       - bufferutil
@@ -3966,10 +4000,10 @@ snapshots:
       '@graphql-tools/utils': 11.0.0(graphql@16.13.2)
       '@whatwg-node/disposablestack': 0.0.6
       graphql: 16.13.2
-      graphql-ws: 6.0.8(graphql@16.13.2)(ws@8.20.0)
-      isows: 1.0.7(ws@8.20.0)
+      graphql-ws: 6.0.8(graphql@16.13.2)(ws@8.23.2)
+      isows: 1.0.7(ws@8.23.2)
       tslib: 2.8.1
-      ws: 8.20.0
+      ws: 8.23.2
     transitivePeerDependencies:
       - '@fastify/websocket'
       - bufferutil
@@ -4009,11 +4043,11 @@ snapshots:
   '@graphql-tools/executor-legacy-ws@1.1.25(graphql@16.13.2)':
     dependencies:
       '@graphql-tools/utils': 11.0.0(graphql@16.13.2)
-      '@types/ws': 8.18.1
+      '@types/ws': 8.18.2
       graphql: 16.13.2
-      isomorphic-ws: 5.0.0(ws@8.20.0)
+      isomorphic-ws: 5.0.0(ws@8.23.2)
       tslib: 2.8.1
-      ws: 8.20.0
+      ws: 8.23.2
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -4159,14 +4193,14 @@ snapshots:
       '@graphql-tools/executor-legacy-ws': 1.1.25(graphql@16.13.2)
       '@graphql-tools/utils': 10.11.0(graphql@16.13.2)
       '@graphql-tools/wrap': 10.1.4(graphql@16.13.2)
-      '@types/ws': 8.18.1
+      '@types/ws': 8.18.2
       '@whatwg-node/fetch': 0.10.13
       '@whatwg-node/promise-helpers': 1.3.2
       graphql: 16.13.2
-      isomorphic-ws: 5.0.0(ws@8.20.0)
+      isomorphic-ws: 5.0.0(ws@8.23.2)
       sync-fetch: 0.6.0-2
       tslib: 2.8.1
-      ws: 8.20.0
+      ws: 8.23.2
     transitivePeerDependencies:
       - '@fastify/websocket'
       - '@types/node'
@@ -4181,14 +4215,14 @@ snapshots:
       '@graphql-tools/executor-legacy-ws': 1.1.25(graphql@16.13.2)
       '@graphql-tools/utils': 11.0.0(graphql@16.13.2)
       '@graphql-tools/wrap': 11.1.12(graphql@16.13.2)
-      '@types/ws': 8.18.1
+      '@types/ws': 8.18.2
       '@whatwg-node/fetch': 0.10.13
       '@whatwg-node/promise-helpers': 1.3.2
       graphql: 16.13.2
-      isomorphic-ws: 5.0.0(ws@8.20.0)
+      isomorphic-ws: 5.0.0(ws@8.23.2)
       sync-fetch: 0.6.0
       tslib: 2.8.1
-      ws: 8.20.0
+      ws: 8.23.2
     transitivePeerDependencies:
       - '@fastify/websocket'
       - '@types/node'
@@ -4253,7 +4287,7 @@ snapshots:
   '@inquirer/external-editor@1.0.3(@types/node@25.9.3)':
     dependencies:
       chardet: 2.1.1
-      iconv-lite: 0.7.2
+      iconv-lite: 0.7.3
     optionalDependencies:
       '@types/node': 25.9.3
 
@@ -4641,6 +4675,8 @@ snapshots:
   '@rollup/rollup-win32-x64-msvc@4.62.0':
     optional: true
 
+  '@standard-schema/spec@1.1.0': {}
+
   '@tybys/wasm-util@0.10.2':
     dependencies:
       tslib: 2.8.1
@@ -4722,7 +4758,7 @@ snapshots:
       '@types/http-errors': 2.0.5
       '@types/node': 24.13.2
 
-  '@types/ws@8.18.1':
+  '@types/ws@8.18.2':
     dependencies:
       '@types/node': 24.13.2
 
@@ -4867,7 +4903,7 @@ snapshots:
       http-errors: 2.0.1
       iconv-lite: 0.7.3
       on-finished: 2.4.1
-      qs: 6.17.0
+      qs: 6.17.2
       raw-body: 3.0.2
       type-is: 2.1.0
     transitivePeerDependencies:
@@ -5053,15 +5089,6 @@ snapshots:
     optionalDependencies:
       typescript: 5.8.3
 
-  cosmiconfig@9.0.1(typescript@5.8.3):
-    dependencies:
-      env-paths: 2.2.1
-      import-fresh: 3.3.1
-      js-yaml: 4.1.1
-      parse-json: 5.2.0
-    optionalDependencies:
-      typescript: 5.8.3
-
   cross-fetch@3.2.0:
     dependencies:
       node-fetch: 2.7.0
@@ -5142,8 +5169,6 @@ snapshots:
   empathic@2.0.1: {}
 
   encodeurl@2.0.0: {}
-
-  env-paths@2.2.1: {}
 
   error-ex@1.3.4:
     dependencies:
@@ -5226,7 +5251,7 @@ snapshots:
       once: 1.4.0
       parseurl: 1.3.3
       proxy-addr: 2.0.8
-      qs: 6.17.0
+      qs: 6.17.2
       range-parser: 1.2.1
       router: 2.2.0
       send: 1.2.1
@@ -5375,11 +5400,11 @@ snapshots:
       graphql: 16.13.2
       tslib: 2.8.1
 
-  graphql-ws@6.0.8(graphql@16.13.2)(ws@8.20.0):
+  graphql-ws@6.0.8(graphql@16.13.2)(ws@8.23.2):
     dependencies:
       graphql: 16.13.2
     optionalDependencies:
-      ws: 8.20.0
+      ws: 8.23.2
 
   graphql-yoga@5.18.1(graphql@16.13.2):
     dependencies:
@@ -5550,13 +5575,13 @@ snapshots:
 
   isexe@2.0.0: {}
 
-  isomorphic-ws@5.0.0(ws@8.20.0):
+  isomorphic-ws@5.0.0(ws@8.23.2):
     dependencies:
-      ws: 8.20.0
+      ws: 8.23.2
 
-  isows@1.0.7(ws@8.20.0):
+  isows@1.0.7(ws@8.23.2):
     dependencies:
-      ws: 8.20.0
+      ws: 8.23.2
 
   jiti@1.21.7: {}
 
@@ -5874,7 +5899,7 @@ snapshots:
       picocolors: 1.1.1
       sade: 1.8.1
 
-  qs@6.17.0:
+  qs@6.17.2:
     dependencies:
       es-define-property: 1.0.1
       side-channel: 1.1.1
@@ -6482,7 +6507,7 @@ snapshots:
 
   wrappy@1.0.2: {}
 
-  ws@8.20.0: {}
+  ws@8.23.2: {}
 
   y18n@5.0.8: {}
 

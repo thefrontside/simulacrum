@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import {
   createFoundationSimulationServer,
   type OpenApiHandlersFor,
@@ -6,6 +7,8 @@ import {
   type FoundationSimulatorWithTypeGeneration,
   type SimulationStore as FoundationSimulationStore,
 } from "@simulacrum/foundation-simulator";
+import { foundationCLI } from "@simulacrum/foundation-simulator/cli";
+import { description, name, version, type ModelOf } from "@simulacrum/foundation-simulator/router";
 
 import {
   type ExtendedSimulationStore,
@@ -17,6 +20,15 @@ import { openapi } from "./rest/index.ts";
 import { type GitHubInitialStore, gitubInitialStoreSchema } from "./store/entities.ts";
 import type { SchemaFile } from "./utils.ts";
 
+const pkg: {
+  name: "@simulacrum/github-api-simulator";
+  version: string;
+} = createRequire(import.meta.url)("../package.json");
+
+export const githubCLI: ReturnType<
+  typeof foundationCLI<"@simulacrum/github-api-simulator", readonly [ReturnType<typeof version>]>
+> = foundationCLI(name(pkg.name), description("Simulate the GitHub API."), version(pkg.version));
+
 export type InitialState = GitHubInitialStore;
 
 export type GitHubOpenApiHandlers<RestDocument> = SimulationHandlers &
@@ -26,7 +38,7 @@ type FoundationRouter = Parameters<
   NonNullable<Parameters<typeof createFoundationSimulationServer>[0]["extendRouter"]>
 >[0];
 
-export type GitHubSimulatorArgs<RestDocument = unknown> = {
+export type GitHubSimulatorArgs<RestDocument = unknown> = Partial<ModelOf<typeof githubCLI>> & {
   initialState?: GitHubInitialStore;
   apiUrl?: string;
   apiSchema?: SchemaFile | string;
@@ -64,7 +76,9 @@ export const simulation = <RestDocument = unknown>(
   const extendStoreConfig = mergeStoreConfig(parsedInitialState, args?.extend?.extendStore);
 
   return createFoundationSimulationServer<_GitHubSchema, _GitHubActions, _GitHubSelectors>({
-    port: 3300, // default port
+    port: args.port ?? 3300,
+    ...(args.protocol !== undefined && { protocol: args.protocol }),
+    ...(args.delayResponses !== undefined && { delayResponses: args.delayResponses }),
     simulationContextPage: "/_simulation",
     extendStore: extendStoreConfig,
     extendRouter: extendRouter(args?.extend?.extendRouter),

@@ -1,33 +1,21 @@
 import { z } from "zod";
+import type { ModelOf } from "@simulacrum/foundation-simulator/router";
+import type { auth0App } from "./config/get-config.ts";
 
-export const configurationSchema = z.object({
-  port: z.optional(
-    z.number().gt(2999, "port must be greater than 2999").lt(10000, "must be less than 10000"),
-  ),
-  domain: z.optional(z.string().min(1, "domain is required")),
-  audience: z.optional(z.string().min(1, "audience is required")),
-  clientID: z.optional(z.string().max(32, "must be 32 characters long")),
-  scope: z.union([
-    z.string().min(1, "scope is required"),
-    z.array(
-      z.object({
-        clientID: z.string().max(32, "must be 32 characters long"),
-        audience: z.optional(z.string().min(1, "audience is required")),
-        scope: z.string().min(1, "scope is required"),
-      }),
-    ),
-  ]),
-  clientSecret: z.optional(z.string()),
-  rulesDirectory: z.optional(z.string()),
-  auth0SessionCookieName: z.optional(z.string()),
-  auth0CookieSecret: z.optional(z.string()),
-  connection: z.optional(z.string()),
-  cookieSecret: z.optional(z.string()),
-});
+// An Action bound to a trigger, as Auth0 runs them: CommonJS source exporting `onExecutePostLogin`.
+// https://auth0.com/docs/customize/actions/explore-triggers/post-login
+export const actionSchema = z
+  .strictObject({
+    name: z.string().optional(),
+    file: z.string().optional(),
+    code: z.string().optional(),
+    secrets: z.record(z.string(), z.string()).optional(),
+  })
+  .refine((action) => (action.file === undefined) !== (action.code === undefined), {
+    message: "an action needs either `file` or `code`",
+  });
 
-export type ConfigSchema = z.infer<typeof configurationSchema>;
-
-type ReadonlyFields = "audience" | "clientID" | "scope" | "port";
+export type ActionConfig = z.infer<typeof actionSchema>;
 
 // grant_type list as defined by auth0
 // https://auth0.com/docs/get-started/applications/application-grant-types#spec-conforming-grants
@@ -38,12 +26,16 @@ export type GrantType =
   | "refresh_token"
   | "http://auth0.com/oauth/grant-type/passwordless/otp";
 
-export type ScopeConfig =
-  | string
-  | { audience?: string | undefined; clientID: string; scope: string }[];
+type Auth0CLIModel = ModelOf<typeof auth0App>;
 
-export type Auth0Configuration = Required<Pick<ConfigSchema, ReadonlyFields>> &
-  Omit<ConfigSchema, ReadonlyFields>;
+// Programmatic configs can omit domain and protocol. The CLI fills both during normalization.
+export type Auth0Configuration = Omit<Auth0CLIModel, "config" | "domain" | "protocol"> & {
+  domain?: Auth0CLIModel["domain"] | undefined;
+  protocol?: Auth0CLIModel["protocol"] | undefined;
+};
+
+export type ScopeConfig = Auth0Configuration["scope"];
+
 export type ResponseModes = "query" | "web_message";
 
 export type QueryParams = {
@@ -59,6 +51,8 @@ export type QueryParams = {
   response_mode: ResponseModes;
   auth0Client: string;
   audience: string;
+  screen_hint?: string;
+  login_hint?: string;
 };
 
 export interface TokenSet {

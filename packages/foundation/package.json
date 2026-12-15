@@ -1,6 +1,6 @@
 {
   "name": "@simulacrum/foundation-simulator",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Base simulator to build simulators for integration testing.",
   "keywords": [
     "emulation",
@@ -39,11 +39,21 @@
       "development": "./src/index.ts",
       "default": "./dist/index.mjs"
     },
+    "./cli": {
+      "development": "./src/cli.ts",
+      "default": "./dist/cli.mjs"
+    },
+    "./router": {
+      "development": "./src/router.ts",
+      "default": "./dist/router.mjs"
+    },
     "./package.json": "./package.json"
   },
   "publishConfig": {
     "exports": {
       ".": "./dist/index.mjs",
+      "./cli": "./dist/cli.mjs",
+      "./router": "./dist/router.mjs",
       "./package.json": "./package.json"
     }
   },
@@ -63,19 +73,22 @@
     "tsc": "tsc --noEmit"
   },
   "dependencies": {
-    "@faker-js/faker": "^10.6.0",
+    "@bomb.sh/router": "^0.8.1",
+    "@faker-js/faker": "catalog:",
     "cors": "^2.8.6",
     "defu": "^6.1.7",
-    "express": "^5.3.0",
+    "express": "catalog:",
     "fdir": "^6.5.0",
     "http-proxy-middleware": "^4.2.1",
     "openapi-types": "^12.1.3",
     "randexp": "^0.5.3",
     "starfx": "^0.16.1",
+    "ws": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",
-    "@types/express": "^5.0.3"
+    "@types/express": "catalog:",
+    "@types/ws": "catalog:"
   }
 }

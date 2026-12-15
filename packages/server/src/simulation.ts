@@ -10,15 +10,18 @@ import { SimulacrumEndpoint } from "./service-graph.ts";
 import { withOperationMetadata } from "./operation-metadata.ts";
 import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
+import { ServicePorts } from "./service-ports.ts";
 
 type UseSimulationOptions = {
   subprocess?: boolean;
   nodeArgs?: string[];
+  port?: number;
 };
 
 function useSimulationInProcess<L extends object = Record<string, unknown>>(
   name: string,
   createFactory: (initData?: unknown) => FoundationSimulator<L>,
+  options?: { port?: number },
 ): Operation<FoundationSimulatorListening<L>> {
   return withOperationMetadata(
     resource(function* (provide) {
@@ -39,7 +42,11 @@ function useSimulationInProcess<L extends object = Record<string, unknown>>(
       }
 
       const createSim = createFactory(initData);
-      const listening: FoundationSimulatorListening<L> = yield* until(createSim.listen());
+      const ports = yield* ServicePorts.get();
+      const port = ports?.[0] ?? options?.port;
+      const listening = yield* until(
+        port === undefined ? createSim.listen() : createSim.listen(port),
+      );
 
       yield* logger.stdout(`${name} simulation: port ${listening.port}`);
       yield* useAttributes({
@@ -77,10 +84,14 @@ const runnerResolvedPath = existsSync(runnerPathTs) ? runnerPathTs : runnerPathJ
 export function useSimulationChildProcess(
   name: string,
   modulePath: string,
-  options?: { nodeArgs?: string[] },
+  options?: { nodeArgs?: string[]; port?: number },
 ) {
   return withOperationMetadata(
-    resource<{ port: number; pid: number }>(function* (provide) {
+    resource<{
+      port: number;
+      pid: number;
+      command: { executable: string; arguments: string[] };
+    }>(function* (provide) {
       yield* useAttributes({
         name: `useSimulation ${name}`,
         module: modulePath,
@@ -90,6 +101,11 @@ export function useSimulationChildProcess(
 
       const moduleResolvedPath = fileURLToPath(new URL(modulePath, `file://${process.cwd()}/`));
       const args = [runnerResolvedPath, moduleResolvedPath];
+      const ports = yield* ServicePorts.get();
+      const listenPort = ports?.[0] ?? options?.port;
+      if (listenPort !== undefined) {
+        args.push("--port", String(listenPort));
+      }
       if (typeof contextPort === "number") {
         args.push("--simulacrum-port", String(contextPort));
       }
@@ -168,7 +184,11 @@ export function useSimulationChildProcess(
       yield* logger.debug(`${name} simulation: port ${port} pid ${pid}`);
 
       try {
-        yield* provide({ port, pid });
+        yield* provide({
+          port,
+          pid,
+          command: { executable: "node", arguments: [...(options?.nodeArgs ?? []), ...args] },
+        });
       } finally {
         yield* logger.debug(`${name} simulation: closed on port ${port}`);
       }
@@ -199,13 +219,13 @@ export function useSimulationChildProcess(
 export function useSimulation<L extends object = Record<string, unknown>>(
   name: string,
   createFactory: (initData?: unknown) => FoundationSimulator<L>,
-  options?: { subprocess?: false },
+  options?: { subprocess?: false; port?: number },
 ): Operation<FoundationSimulatorListening<L>>;
 export function useSimulation(
   name: string,
   modulePath: string,
-  options?: { subprocess?: true; nodeArgs?: string[] },
-): Operation<{ port: number; pid: number }>;
+  options?: { subprocess?: true; nodeArgs?: string[]; port?: number },
+): Operation<{ port: number; pid: number; command: { executable: string; arguments: string[] } }>;
 export function useSimulation<L extends object = Record<string, unknown>>(
   name: string,
   factoryOrModulePath: ((initData?: unknown) => FoundationSimulator<L>) | string,
@@ -218,11 +238,7 @@ export function useSimulation<L extends object = Record<string, unknown>>(
       );
     }
 
-    return useSimulationChildProcess(
-      name,
-      factoryOrModulePath,
-      options.nodeArgs ? { nodeArgs: options.nodeArgs } : undefined,
-    );
+    return useSimulationChildProcess(name, factoryOrModulePath, options);
   }
 
   if (options.subprocess === true) {
@@ -231,5 +247,5 @@ export function useSimulation<L extends object = Record<string, unknown>>(
     );
   }
 
-  return useSimulationInProcess(name, factoryOrModulePath);
+  return useSimulationInProcess(name, factoryOrModulePath, options);
 }

@@ -51,11 +51,63 @@ This is a base simulator which wires together a few libraries to create a founda
 
 The foundation dashboard at `/_simulation` lists routes and recent requests. Foundation also serves it at `/` by default. The machine-readable route inventory is available at `/_simulation/info` by default. Each route includes a detail URL under `/_simulation/<METHOD>/<route-path>` with its I/O contract when available. OpenAPI operation details link to the source document under `/_simulation/specs/<id>`. API responses advertise the inventory with a `Link` header using `rel="describedby"`; the header is exposed to browser clients through CORS.
 
+`GET /_simulation/state` returns `{ type: "snapshot", state }` with the full store state, including `state.simulationRoutes` and `state.simulationLogs`. The `/_simulation/events` WebSocket sends the same snapshot on connect and coalesces subsequent state changes into live updates. Custom pages and local tools can use these diagnostics endpoints directly.
+
 OpenAPI 3.0 and 3.1 documents can drive routing, request/response validation, and automatic mocks. Security requirements in the document are intentionally not enforced because exposing normally protected data is useful when simulating an API.
 
 See the `./example` and `./tests` folders for integrated examples along with the API reference below. Additionally, other simulators within the monorepo and `@simulacrum` namespace are being built atop this foundation.
 
 ## API Reference
+
+### CLI composition
+
+For the common case, compose a command with `foundationCLI` and your simulator and let `runFoundationCLI`
+handle parsing, help/version output, errors, and execution:
+
+```ts
+import { name } from "@simulacrum/foundation-simulator/router";
+import { foundationCLI, runFoundationCLI } from "@simulacrum/foundation-simulator/cli";
+
+const app = foundationCLI(name("my-simulator"));
+await runFoundationCLI(app, async (options) => startSimulation(options));
+```
+
+`foundationCLI` takes the same start definition and router elements as `command()`. It adds the
+common server options before caller-provided elements, so caller transforms can read `port`,
+`protocol`, and `delayResponses`. Use `--delay-responses 250` for a delay around 250 ms or
+`--delay-responses 100-300` for a range. `DELAY_RESPONSES` accepts the same values.
+
+```ts
+import {
+  description,
+  name,
+  option,
+  schema,
+  version,
+} from "@simulacrum/foundation-simulator/router";
+import { foundationCLI, runFoundationCLI } from "@simulacrum/foundation-simulator/cli";
+import { z } from "zod";
+
+const app = foundationCLI(
+  name("my-simulator"),
+  description("Run my simulator."),
+  version("1.0.0"),
+  option(name("fixture"), schema(z.string().optional())),
+);
+
+await runFoundationCLI(app, async (options) => startSimulation(options));
+```
+
+`runFoundationCLI` reads `process.argv` and `process.env`. For custom input sources, call `@bomb.sh/router`'s
+`parse` directly. See the Auth0 simulator for an example that adds a config-file checkpoint and
+options on top of the shared options.
+
+`runFoundationCLI` executes only the root route. Namespaced commands such as the example below
+need a dispatcher that selects and runs child routes; use `runFoundationCLI` with an individual
+simulator command instead.
+
+Use the exported zod schema via `foundationConfigSchema.extend(...)` to include the shared fields in a custom config
+schema. The CLI and config schema use the same field validators, and Router infers the command model.
 
 ### `port`
 

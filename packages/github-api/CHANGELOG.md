@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.9.0]
+
+### Enhancements
+
+- [`7d2706f`](https://github.com/thefrontside/simulacrum/commit/7d2706f6d1106d62f67f6fec2ee2ad53ebbc6259) ([#391](https://github.com/thefrontside/simulacrum/pull/391) by [@jbolda](https://github.com/thefrontside/simulacrum/../../jbolda)) Add `--port` (`-p`) and `--protocol` options to the GitHub API simulator CLI, along with `--help` and `--version`. Programmatic callers can pass `port` and `protocol` to `simulation()`. Export `githubCLI` from the package root so it can be composed into other Router commands. Use `--delay-responses` or `DELAY_RESPONSES` to simulate response latency with a single value or a range such as `100-300` ms. Programmatic callers can pass a number or a `{ minimum, maximum }` range to `simulation()`.
+
+### Dependencies
+
+- [`56bb038`](https://github.com/thefrontside/simulacrum/commit/56bb038c87147159e3ba0ba9e67ea8f9b832a282) ([#385](https://github.com/thefrontside/simulacrum/pull/385) by [@jbolda](https://github.com/thefrontside/simulacrum/../../jbolda)) Update to `zod` v4.
+- [`b00a8d0`](https://github.com/thefrontside/simulacrum/commit/b00a8d0f8b94f8eeca06c5824ba842d2d6692908) ([#387](https://github.com/thefrontside/simulacrum/pull/387) by [@jbolda](https://github.com/thefrontside/simulacrum/../../jbolda)) Use the workspace catalog for `@faker-js/faker` v10.6.0 in Auth0 and GitHub API.
+
 ## \[0.8.0]
 
 ### Enhancements

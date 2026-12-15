@@ -29,7 +29,7 @@ export const services = useServiceGraph(
       operation: useSimulation("sim-run-in-same-process", simulation),
     },
     sim3: {
-      operation: useService("arbitrary-child-process", "node --import tsx ./sim3.ts"),
+      operation: useService("arbitrary-child-process", "node ./sim3.ts"),
     },
   },
   { globalData: { hello: "world" } }, // passed readonly to each simulator
@@ -166,14 +166,14 @@ Define a service graph with a key and each service/simulator operation.
 ```ts
 const services = useServiceGraph({
   api: {
-    operation: useService("api", "node --import tsx ./api.ts"),
+    operation: useService("api", "node ./api.ts"),
   },
   auth: {
     operation: useSimulation("auth", "./auth-simulator.ts"),
   },
   app: {
     dependsOn: { startup: ["api", "auth"] as const },
-    operation: useService("app", "node --import tsx ./app.ts"),
+    operation: useService("app", "node ./app.ts"),
   },
 });
 ```
@@ -191,14 +191,8 @@ See `@simulacrum/foundation-simulator` for a basis to build simulators for your 
 ```ts
 useServiceGraph(
   services: ServicesMap,
-  options?: {
-    globalData?: Record<string, unknown>;
-    watch?: boolean;
-    watchDebounce?: number;
-    controlPort?: number;
-  },
+  options?: ServiceGraphOptions,
 ): ServiceGraphRunner<ServicesMap>
-
 ```
 
 Creates a runner for a graph of services, simulators, and supporting processes.
@@ -206,11 +200,27 @@ Creates a runner for a graph of services, simulators, and supporting processes.
 ###### Parameters
 
 - `services` - a map of service definitions keyed by service name
-- `options` - optional graph-level settings for `globalData`, file watching, and watch debounce behavior
+- `options` - optional graph-level configuration
+
+###### ServiceGraphOptions
+
+All fields are optional.
+
+| Field           | Type                                 | Behavior                                                                                                                                                              |
+| --------------- | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `globalData`    | `Record<string, unknown>`            | JSON-serializable data served at `/data` and passed to simulation factories as `initData`.                                                                            |
+| `watch`         | `boolean`                            | Starts the file watcher when `true`. The watcher also starts when a selected service declares watch paths.                                                            |
+| `watchDebounce` | `number`                             | Window in milliseconds for coalescing repeated file changes. Defaults to 250 ms.                                                                                      |
+| `controlPort`   | `number`                             | Preferred listening port for the graph's HTTP control plane. Included in port allocation under `simulacrum`.                                                          |
+| `allocatePorts` | Synchronous or asynchronous function | Receives `GraphPortInfo` and any optional caller arguments. Returns a table of port numbers by service name. See [ports and allocatePorts](#ports-and-allocateports). |
+| `dashboard`     | `string \| URL`                      | Local directory containing `index.html` and static assets. See [Serving your own dashboard](#serving-your-own-dashboard).                                             |
 
 ###### Returns
 
 - `ServiceGraphRunner<ServicesMap>` - a runner operation factory that starts the graph when invoked
+- `runner.allocatePorts(...args)` - returns the assigned ports by service name, directly or as a promise according to the configured allocator
+- `options`:
+  - `simulationCLI` uses the allocated control port when no `--control-port` override is supplied.
 
 Call the runner inside an `effection` scope to start the graph:
 
@@ -231,6 +241,7 @@ type ServiceGraphRunOptions = {
   watch?: boolean;
   watchDebounce?: number;
   controlPort?: number;
+  dashboard?: string | URL;
   exclude?: string[];
 };
 
@@ -238,19 +249,34 @@ const graph = yield * runner(["api"], { controlPort: 4310 });
 ```
 
 File watching: pass `options.watch = true` and `options.watchDebounce` to enable watching and restart propagation across dependents. This is enabled through the CLI helper.
-Control port: pass `options.controlPort` or `runner(..., { controlPort })` when you want the runtime service to bind to a stable port for background/recall workflows.
+Pass `runner(..., { controlPort })` to override the control port for a single run.
 Exclude services: pass `runner(undefined, { exclude: ["worker"] })` or combine it with a subset to skip named services and automatically prune dependents that no longer have their startup requirements.
-The CLI uses `43034` as the default control port for `--background` and `--stop` when you do not provide `--control-port`.
+
+#### Serving your own dashboard
+
+Point `dashboard` at a local directory containing `index.html`, such as your frontend's build output:
+
+```ts
+export const services = useServiceGraph(servicesMap, {
+  dashboard: new URL("./dist/", import.meta.url),
+});
+```
+
+The control plane serves `index.html` at `/` and files such as `assets/app.js` at their corresponding URLs. Built-in control-plane endpoints take precedence. For browser navigation to a client-side route with no matching file, the server returns `index.html` so direct links and refreshes work. Paths whose last segment has a file extension (such as `/reports/v1.2` or `/assets/missing.js`) return 404 if no file matches. Build the dashboard with its assets rooted at `/` so they load from deep links. Express follows symlinks in the dashboard directory, so the directory and its links should point only to files intended to be served. A string path is relative to the working directory unless absolute. You can also set `dashboard` in the runner options. Without `dashboard`, `/` currently returns the same JSON as `/data`.
+
+The page can read `/data` for shared data and `/status` for the current service states, ports, and dependencies. The `/events` WebSocket sends `{ type: "snapshot", data, status }` on connect and after service status changes. Each Foundation simulator exposes its own store state, routes, and request logs at `/_simulation/state` or as live snapshots over `/_simulation/events` on its reported port. See [`example/dashboard`](example/dashboard/) for a page that uses the live graph.
 
 Each item in the `ServicesMap` passed as the first argument to `useServiceGraph` is a `ServiceDefinition`.
 
 ```ts
 type ServiceDefinition<T> = {
   operation: Operation<T>;
+  ports?: readonly number[];
   watch?: string[];
   watchDebounce?: number;
   dependsOn?: {
     startup?: string[];
+    waitFor?: string[];
     restart?: string[];
   };
 };
@@ -260,8 +286,60 @@ type ServiceDefinition<T> = {
 
 - In most cases, pass `useSimulation(args)` or `useService(args)`.
 - Each service must provide an `operation: Operation<void>` or another long-lived `effection` operation that resolves when the service is ready.
-- The operation may also return service metadata such as `{ port: number }` or `{ port: number; pid: number }` to surface runtime information in the graph's `status` map.
+- The operation may also return service metadata such as `{ port: number }` or `{ port: number; pid: number }` to surface runtime information in the graph's `status` map. We also track all PIDs launched through `@effectionx/process` so the graph can track their lifecycle and clean them up in failure situations.
 - If you are defining your own custom operation, use `try { ... yield* suspend(); } finally { ... }` inside an `effection` operation or `resource()` to run cleanup logic when the service stops.
+
+##### `ports` and `allocatePorts`
+
+Declare each service's preferred ports as an ordered list of numbers. To run the same graph from multiple worktrees, for example, use `cwd` to assign each checkout a repeatable block of ports.
+
+```ts
+import { createHash } from "node:crypto";
+import { useServiceGraph, useSimulation, type GraphPortInfo } from "@simulacrum/server";
+
+function allocatePorts({ cwd, services }: GraphPortInfo) {
+  const hash = createHash("sha256").update(cwd).digest().readUInt32BE(0);
+  const blockSize = 32;
+  let nextPort = 20_000 + (hash % 1_000) * blockSize;
+
+  return Object.fromEntries(
+    Object.entries(services).map(([name, ports]) => [name, ports.map(() => nextPort++)]),
+  );
+}
+
+export const graph = useServiceGraph(
+  {
+    api: {
+      ports: [5000, 5001],
+      operation: useSimulation("api", "./api-simulator.ts"),
+    },
+    auth: {
+      ports: [5002],
+      operation: useSimulation("auth", "./auth-simulator.ts"),
+    },
+  },
+  { controlPort: 43034, allocatePorts },
+);
+```
+
+The hash selects one of 1,000 blocks starting at port 20,000. This graph uses four ports in a 32-port block, and the same checkout path and port declarations produce the same assignments each time. Setting `controlPort` adds the preferred port as `services.simulacrum[0]` in the allocator input. The graph uses the returned `simulacrum[0]` to bind the control plane.
+
+This is useful such as when using Playwright which needs the port allocation for these services in the config. A Playwright config can import the graph and compute its URLs before the services start.
+
+```ts
+import { graph } from "./service-graph.ts";
+
+const {
+  api: apiPorts,
+  simulacrum: [controlPort],
+} = graph.allocatePorts();
+const baseURL = `http://127.0.0.1:${apiPorts[0]}`;
+const readyURL = `http://127.0.0.1:${controlPort}/ready`;
+```
+
+An allocator receives `{ cwd, services }` and can return the port table directly or return a promise. With an async allocator, use `const ports = await graph.allocatePorts()`. The allocator you pass should be pure to compute the same assignments from the same inputs so a separate process, such as Playwright, can find an existing graph. CLI commands such as `--status`, `--restart`, and `--stop` run in separate processes and recompute the control port. Keep `simulacrum[0]` stable and nonzero for the same checkout.
+
+Custom Effection operations can read their assigned ports with `yield* ServicePorts.get()` and use them to configure processes they launch.
 
 #### Test rigs
 
@@ -287,7 +365,8 @@ createServiceTestRig(
 
 - `useServiceTestRig(...)` is the `Operation`-flavored version for use inside an Effection scope.
 - `createServiceTestRig(...)` is the `Promise`-flavored version for any non-Effection caller that still needs explicit shutdown.
-- `createWith({ graph })` runs after the graph has started, so ports and other startup metadata are already available.
+- `createWith({ graph })` runs after the graph has started. Read `graph.ports` for the full table computed at startup, including secondary ports and ports for services outside the selected subset.
+- Read `graph.status.get(serviceName)` for a started service's state, bound port, PID, and command when available. Use the bound port when a simulator allocates an ephemeral port with `0` or you need the effective control port after an override.
 - `createWith(...)` returns the helper object directly. In practice that means you will usually put generator methods on the helpers for Effection usage and async methods on the helpers for promise usage.
 
 ```ts
@@ -316,11 +395,13 @@ await rig.with.api.getUsers();
 ```ts
 dependsOn?: {
   startup?: string[];
+  waitFor?: string[];
   restart?: string[];
 }
 ```
 
 - `startup` lists services that must start before this one.
+- `waitFor` makes this service wait for any listed services that are selected for the same run to become ready. Subset selection and exclusion pruning still follow `startup`, and restarts follow `restart`. A dependency cycle among selected services through `startup` or `waitFor` is an error.
 - `restart` lists services whose restart should trigger a restart of this service (useful when using the watcher).
 
 ##### `watch` Watching & restart propagation
@@ -340,7 +421,7 @@ When you call `useServiceGraph(...)` you may pass an optional `globalData` objec
 - Discovery: the gateway registers its listening port on the graph `status` map under the key `"simulacrum"`.
 - Service integration: when starting child simulations via `useSimulation` or `simulationCLI`, the runner passes the gateway port to the child so it can fetch `globalData` during startup.
 
-If you set `controlPort`, this runtime service becomes a stable recall point for the graph. That lets you start a graph in the background and reconnect to it later through the same local port.
+A stable control port lets CLI commands reconnect to a background graph. When you allocate the port dynamically, use the same port across invocations as described in [ports and allocatePorts](#ports-and-allocateports).
 
 ```ts
 const runner = useServiceGraph(
@@ -431,7 +512,7 @@ operation: useSimulation("app", (initData) => {
 
 If `globalData` is set on the graph runner, `useSimulation` fetches it from the simulacrum gateway and passes it as `initData` to your factory or child module.
 
-When the factory form is used, `useSimulation` calls `await simulator.listen()` to obtain `{ port }` and records that port in the graph `status` map.
+`useSimulation` records the simulator's bound port in the graph `status` map. Both forms accept `{ port }` to set the listening port when the service has no assigned graph port. Otherwise the simulator uses its own configured default.
 
 > [!WARNING]
 > Watching and code reload semantics are only fully supported when the simulator runs as a subprocess. Restarting an in-process simulator does not clear the module cache.
@@ -458,7 +539,7 @@ operation: useSimulation("service-key-for-logs", "./simulator/my-simulator.js");
 ```
 
 > [!WARNING]
-> TypeScript child modules rely on your runtime setup supporting them, for example via `tsx`. JavaScript modules work as-is.
+> TypeScript child modules require a runtime with built-in TypeScript support, such as Node.js 24 or newer. JavaScript modules work as-is.
 
 #### About `@simulacrum/foundation-simulator`
 
@@ -502,8 +583,9 @@ The `options.wellnessCheck` object supports:
 
 #### simulationCLI(serviceGraph)
 
-- `simulationCLI` wraps the runner in a small CLI loop and provides convenience flags: `--services`, `--watch`, `--watch-debounce`, `--background`, `--stop`, and `--control-port`.
+- `simulationCLI` wraps the runner in a small CLI loop and provides convenience flags: `--services`, `--watch`, `--watch-debounce`, `--startup-timeout`, `--background`, `--stop`, and `--control-port`.
 - Use the CLI helper for local development workflows where you want to run your graph directly from a file (see `service-graph.ts` examples above).
+- Foreground and background CLI modes launch a managed child process to provide robustness against various external process kills or failures. Foreground inherits terminal stdio and requests graceful shutdown through the control plane on Ctrl+C; `--background` detaches the child. `useServiceTestRig` / `createServiceTestRig` run the service graph in-process allowing the test runner to manage the service lifecycle.
 
 ```bash
 # foreground
@@ -522,9 +604,47 @@ node ./service-graph.ts --stop --control-port 4310
 node ./service-graph.ts --stop
 ```
 
-- `--background` starts the graph in a detached managed child process and waits until the runtime service responds on the requested control port.
-- `--stop` sends `POST /stop` to the runtime service on the requested control port.
-- `--control-port` defaults to `43034` for both `--background` and `--stop`.
+- Foreground inherits stdio to print it to your terminal. On POSIX, the managed graph runs in its own process group so the launcher handles terminal Ctrl+C. The launcher requests `POST /stop` and waits for graceful shutdown before signaling the managed child as a fallback. `--background` runs a detached process and waits until all selected services report ready.
+- `--stop` sends `POST /stop` to the runtime service on the requested control port. It works for both foreground and background graphs.
+- An explicit `--control-port` overrides the allocated or configured port. With no configured `controlPort`, the CLI uses `43034` for managed launches and control commands. For dynamically allocated ports, see [ports and allocatePorts](#ports-and-allocateports).
+- The `--background` mode polls the control plane's HTTP `GET /ready` endpoint internally. Each request waits up to 30 seconds, and the client retries after a 504 until its total startup wait expires.
+- `--startup-timeout` sets the total background CLI wait in milliseconds and defaults to `120000`. `simulationCLI` also accepts `startupTimeout` in its options. If it expires, the CLI requests graceful graph shutdown, waits for the shared grace period, then escalates if needed before reporting the timeout.
+
+The control plane's `/health` endpoint reports whether its HTTP server is running. `/status` returns an immediate service-state snapshot, including configured `startup`, `waitFor`, and `restart` dependencies and the command and arguments for services that launch a process. The `/events` WebSocket includes the same dependency map in its snapshots. When a tracked process exits, its service reports `lastExit` with the observed exit code and/or signal; graph-requested restarts may also include `requestedSignal`. The `simulacrum` service also reports the graph's `launcher` command; this can differ from its `command` when a wrapper such as `unshare` or `tini` is used, see below.
+
+##### Custom graph launcher
+
+Pass an optional second argument to `simulationCLI` to customize how the managed graph process is launched. Its `launchGraph` hook receives the launch request and a default launcher it can delegate to. For example, a team using only Linux could wrap the graph in a PID namespace and use `tini` as its init process:
+
+```ts
+import { simulationCLI } from "@simulacrum/server";
+
+simulationCLI(services, {
+  launchGraph(request, launch) {
+    return launch({
+      ...request,
+      command: "unshare",
+      args: [
+        "--user",
+        "--map-root-user",
+        "--pid",
+        "--fork",
+        "--mount-proc",
+        "--kill-child",
+        "tini",
+        "-g",
+        "--",
+        request.command,
+        ...request.args,
+      ],
+    });
+  },
+});
+```
+
+This example requires `tini` to be on `PATH` and unprivileged user namespaces to be enabled. If user namespaces are disabled, use an appropriately privileged setup instead.
+
+The same hook is then used in foreground and background modes. The request includes the mode, stdio policy, and detachment setting. The default launcher uses Node's child-process API in both modes. Custom launchers can delegate with a modified request or implement their own spawning behavior; foreground launchers should preserve stdio and forward SIGINT for graceful shutdown.
 
 ## Development
 

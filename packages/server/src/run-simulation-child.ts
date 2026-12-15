@@ -60,10 +60,14 @@ main(function* () {
   const factory = yield* normalizeSimulatorFactory(url);
 
   let simulacrumPort: number | undefined = undefined;
+  let port: number | undefined;
   // parse optional flags after modulePath
   for (let i = 1; i < args.length; i++) {
     if (args[i] === "--simulacrum-port") {
       simulacrumPort = Number(args[i + 1]);
+      i++;
+    } else if (args[i] === "--port") {
+      port = Number(args[i + 1]);
       i++;
     }
   }
@@ -85,7 +89,7 @@ main(function* () {
 
   let listening: FoundationSimulatorListening<any> | undefined = undefined;
   try {
-    listening = yield* until(sim.listen());
+    listening = yield* until(port === undefined ? sim.listen() : sim.listen(port));
     const out = JSON.stringify({
       ready: true,
       port: listening.port,
