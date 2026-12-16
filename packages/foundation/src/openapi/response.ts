@@ -52,21 +52,22 @@ export function selectResponseContent(
   response: Record<string, any> | undefined,
   contentType?: string,
 ): SelectedContent | undefined {
-  const content = response?.content;
+  return selectContent(response?.content, contentType);
+}
+
+export function selectContent(
+  content: Record<string, any> | undefined,
+  contentType: string | undefined,
+): SelectedContent | undefined {
   if (!content) return undefined;
 
   const normalized = normalizeMediaType(contentType);
   if (normalized) {
-    const exact = Object.entries(content).find(
-      ([mediaType]) => normalizeMediaType(mediaType) === normalized,
-    );
-    if (exact) return { mediaType: exact[0], entry: exact[1] as Record<string, any> };
-
-    const wildcard = Object.entries(content).find(([mediaType]) => {
-      const [type] = mediaType.split("/");
-      return mediaType.endsWith("/*") && normalized.startsWith(`${type}/`);
-    });
-    if (wildcard) return { mediaType: wildcard[0], entry: wildcard[1] as Record<string, any> };
+    const entries = Object.entries(content);
+    for (const candidate of [normalized, `${normalized.split("/")[0]}/*`, "*/*"]) {
+      const match = entries.find(([mediaType]) => normalizeMediaType(mediaType) === candidate);
+      if (match) return { mediaType: match[0], entry: match[1] };
+    }
     return undefined;
   }
 

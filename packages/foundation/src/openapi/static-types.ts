@@ -54,12 +54,43 @@ type SchemaTypeUnion<Type, Schema, Document> = Type extends unknown
     : SchemaType<Type, Schema, Document>
   : never;
 
+type OpenApiTuple<
+  Prefix extends readonly unknown[],
+  Rest,
+  Document,
+  Schema,
+  Items extends unknown[] = [],
+> = Schema extends { maxItems: Items["length"] }
+  ? Items
+  : Prefix extends readonly [infer Head, ...infer Tail]
+    ?
+        | (Schema extends { minItems: number }
+            ? Schema["minItems"] extends Items["length"]
+              ? Items
+              : never
+            : Items)
+        | OpenApiTuple<
+            Tail,
+            Rest,
+            Document,
+            Schema extends { minItems: Items["length"] } ? Omit<Schema, "minItems"> : Schema,
+            [...Items, OpenApiSchemaType<Head, Document>]
+          >
+    : Rest extends false
+      ? Items
+      : [...Items, ...OpenApiSchemaType<Rest, Document>[]];
+
 type OpenApiArrayType<Schema, Document> = Schema extends {
-  prefixItems: readonly (infer Item)[];
+  prefixItems: infer Prefix extends readonly unknown[];
 }
-  ? { [Index in keyof Schema["prefixItems"]]: OpenApiSchemaType<Item, Document> }
-  : Schema extends { items: readonly (infer Item)[] }
-    ? OpenApiSchemaType<Item, Document>[]
+  ? OpenApiTuple<Prefix, Schema extends { items: infer Rest } ? Rest : true, Document, Schema>
+  : Schema extends { items: infer Prefix extends readonly unknown[] }
+    ? OpenApiTuple<
+        Prefix,
+        Schema extends { additionalItems: infer Rest } ? Rest : true,
+        Document,
+        Schema
+      >
     : Schema extends { items: infer Item }
       ? OpenApiSchemaType<Item, Document>[]
       : unknown[];
@@ -200,11 +231,15 @@ type MediaTypeBody<Entry, Document> = Entry extends { schema: infer Schema }
     ? Example
     : undefined;
 
+type Digit = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+type NumericString<Value> = Value extends `${infer Status extends number}` ? Status : never;
 type StatusNumber<Status extends PropertyKey> = Status extends number
   ? Status
   : Status extends `${infer Number extends number}`
     ? Number
-    : number;
+    : Status extends `${infer Category extends 1 | 2 | 3 | 4 | 5}XX`
+      ? NumericString<`${Category}${Digit}${Digit}`>
+      : number;
 
 type OpenApiResponseForOperation<Operation, Document> = Operation extends infer CurrentOperation
   ? {
@@ -267,44 +302,32 @@ type PathParametersNotOverridden<PathParameters, OperationParameters, Document> 
 type ResolvedParameter<Parameter, Document> = Parameter extends {
   $ref: infer Ref extends string;
 }
-  ? ResolveJsonPointer<Document, Ref>
+  ? ResolvedParameter<ResolveJsonPointer<Document, Ref>, Document>
   : Parameter;
 
-type ParameterSchema<Parameter, Document> =
-  ResolvedParameter<Parameter, Document> extends {
-    schema: infer Schema;
-  }
-    ? OpenApiSchemaType<Schema, Document>
-    : ResolvedParameter<Parameter, Document> extends { content: infer Content }
-      ? ContentBody<Content, Document>
-      : unknown;
+type ParameterSchema<Parameter, Document> = Parameter extends { schema: infer Schema }
+  ? OpenApiSchemaType<Schema, Document>
+  : Parameter extends { content: infer Content }
+    ? ContentBody<Content, Document>
+    : unknown;
 
-type ParameterProperty<Parameter, Location extends string, Document> =
-  ResolvedParameter<Parameter, Document> extends {
-    name: infer Name extends string;
-    in: Location;
-  }
-    ? ResolvedParameter<Parameter, Document> extends { required: true }
-      ? {
-          [Key in Location extends "header" ? Lowercase<Name> : Name]: ParameterSchema<
-            Parameter,
-            Document
-          >;
-        }
-      : Location extends "path"
-        ? {
-            [Key in Location extends "header" ? Lowercase<Name> : Name]: ParameterSchema<
-              Parameter,
-              Document
-            >;
-          }
-        : {
-            [Key in Location extends "header" ? Lowercase<Name> : Name]?: ParameterSchema<
-              Parameter,
-              Document
-            >;
-          }
-    : {};
+// Distribute over individual parameters before filtering by location.
+type ParameterProperty<Parameter, Location extends string, Document> = Parameter extends {
+  name: infer Name extends string;
+  in: Location;
+}
+  ? Parameter extends { required: true } | { in: "path" }
+    ? Record<
+        Location extends "header" ? Lowercase<Name> : Name,
+        ParameterSchema<Parameter, Document>
+      >
+    : Partial<
+        Record<
+          Location extends "header" ? Lowercase<Name> : Name,
+          ParameterSchema<Parameter, Document>
+        >
+      >
+  : {};
 
 type ParametersForLocation<
   Operation,
@@ -314,8 +337,11 @@ type ParametersForLocation<
 > = Simplify<
   UnionToIntersection<
     ParameterProperty<
-      | ParametersOf<Operation>
-      | PathParametersNotOverridden<PathParameters, ParametersOf<Operation>, Document>,
+      ResolvedParameter<
+        | ParametersOf<Operation>
+        | PathParametersNotOverridden<PathParameters, ParametersOf<Operation>, Document>,
+        Document
+      >,
       Location,
       Document
     >

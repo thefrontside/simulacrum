@@ -4,7 +4,7 @@ import type {
 } from "@simulacrum/foundation-simulator";
 import type { ExtendedSimulationStore } from "../store/index.ts";
 import { getSchema, type SchemaFile } from "../utils.ts";
-import { blobAsBase64, commitStatusResponse, gitTrees } from "./utils.ts";
+import { blobAsBase64, fileContents, gitTrees, publicUser } from "./utils.ts";
 
 const handlers =
   (
@@ -15,19 +15,19 @@ const handlers =
   ) =>
   (simulationStore: ExtendedSimulationStore): SimulationHandlers => {
     if (!initialState) return {};
-    // note for any cases where it `return`s an object,
-    //  that will validate the response per the schema
     return {
-      // GET /user/installations
-      "apps/list-installations": async (_parsed, _request, response) => {
-        const ghOrgs = simulationStore.selectors.allGithubOrganizations(
-          simulationStore.store.getState(),
-        );
-        const data = ghOrgs.map((org, index) => ({
-          id: index,
-          account: org,
-        }));
-        response.status(200).json(data);
+      // GET /app/installations
+      "apps/list-installations": async () => {
+        const state = simulationStore.store.getState();
+        const installations = simulationStore.schema.installations.selectTableAsList(state);
+        const accounts = simulationStore.schema.organizations.selectTable(state);
+        return {
+          status: 200,
+          json: installations.map((install) => ({
+            ...install,
+            account: accounts[install.account] ?? null,
+          })),
+        };
       },
       // POST /app/installations/{installation_id}/access_tokens
       "apps/create-installation-access-token": async (_parsed, _request, _response) => {
@@ -102,13 +102,21 @@ const handlers =
       // GET /repos/{owner}/{repo}/commits/{ref}/status
       "repos/get-combined-status-for-ref": async (parsed, request, response) => {
         const { owner, repo, ref } = parsed.params;
-        const commitStatus = commitStatusResponse({
-          host: `${request.protocol}://${request.headers.host}`,
-          owner,
-          repo,
-          ref,
+        const repository = simulationStore.selectors
+          .allReposWithOrgs(simulationStore.store.getState(), owner)
+          ?.find((entry) => entry.name === repo);
+        if (!repository)
+          return response.status(404).json({ message: "Repository fixture does not exist" });
+        const commitUrl = `${request.protocol}://${request.headers.host}/repos/${owner}/${repo}/commits/${ref}`;
+        return response.status(200).json({
+          state: "success",
+          statuses: [],
+          sha: ref,
+          total_count: 0,
+          repository,
+          commit_url: commitUrl,
+          url: `${commitUrl}/status`,
         });
-        response.status(200).json(commitStatus);
       },
       // GET /repos/{owner}/{repo}/contents/{path}
       "repos/get-content": async (parsed, request, response) => {
@@ -119,18 +127,8 @@ const handlers =
           repo,
           path,
         );
-        if (!blob) {
-          response.status(404).send("fixture does not exist");
-        } else {
-          const data = blobAsBase64({
-            blob,
-            host: `${request.protocol}://${request.headers.host}`,
-            owner,
-            repo,
-            ref: path,
-          });
-          response.status(200).json(data);
-        }
+        if (!blob) return response.status(404).json({ message: "File fixture does not exist" });
+        return response.json(fileContents(blob, `${request.protocol}://${request.headers.host}`));
       },
       // GET /repos/{owner}/{repo}/git/blobs/{file_sha}
       "git/get-blob": async (parsed, request, response) => {
@@ -141,58 +139,36 @@ const handlers =
           repo,
           file_sha,
         );
-        if (!blob) {
-          response.status(404).send("fixture does not exist");
-        } else {
-          const data = blobAsBase64({
-            blob,
-            host: `${request.protocol}://${request.headers.host}`,
-            owner,
-            repo,
-            ref: file_sha,
-          });
-          response.status(200).json(data);
-        }
+        if (!blob) return response.status(404).json({ message: "Blob fixture does not exist" });
+        return response.json(blobAsBase64(blob, `${request.protocol}://${request.headers.host}`));
       },
       // GET /repos/{owner}/{repo}/git/trees/{tree_sha}
       "git/get-tree": async (parsed, request, response) => {
-        const { owner, repo, ref } = parsed.params;
+        const { owner, repo, tree_sha } = parsed.params;
         const blobs = simulationStore.selectors.getBlobAtOwnerRepo(
           simulationStore.store.getState(),
           owner,
           repo,
         );
-        if (!blobs || !owner || !repo || !ref) {
-          response.status(404).send("fixture does not exist");
-        } else {
-          const tree = gitTrees({
-            blobs,
-            host: `${request.protocol}://${request.headers.host}`,
-            owner,
-            repo,
-            ref,
-          });
-          response.status(200).json(tree);
-        }
+        if (!blobs.length)
+          return response.status(404).json({ message: "Tree fixture does not exist" });
+        return response.json(
+          gitTrees(blobs, `${request.protocol}://${request.headers.host}`, tree_sha),
+        );
       },
 
       // GET /user
-      "users/get-authenticated": async (_parsed, _request, response) => {
-        const users = simulationStore.schema.users.selectTableAsList(
+      "users/get-authenticated": async (_parsed, request, response) => {
+        const [user] = simulationStore.schema.users.selectTableAsList(
           simulationStore.store.getState(),
         );
-        const user = users[0];
-        const data = {
-          id: parseInt(user?.id?.toString() ?? "1", 10) as number,
-          login: user?.login,
-          email: user?.email,
-          name: user?.name,
-        };
-        response.status(200).json(data);
+        if (!user)
+          return response.status(401).json({ message: "No authenticated user fixture configured" });
+        return response.json(publicUser(user, `${request.protocol}://${request.headers.host}`));
       },
 
       // GET /user/memberships/orgs
-      "orgs/list-memberships-for-authenticated-user": async (_parsed, _request, _response) => {
+      "orgs/list-memberships-for-authenticated-user": async (_parsed, request, _response) => {
         const users = simulationStore.schema.users.selectTableAsList(
           simulationStore.store.getState(),
         );
@@ -208,7 +184,7 @@ const handlers =
             organization,
             role: "admin",
             organization_url: organization.url,
-            user: !user ? null : user,
+            user: user ? publicUser(user, `${request.protocol}://${request.headers.host}`) : null,
           })),
         };
       },

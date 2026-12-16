@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { convertArraySchema } from "./schema-arrays.ts";
+import { convertArraySchema, stableJson } from "./schema-arrays.ts";
 import { validateFormatBounds, validateOpenApiFormat } from "./schema-formats.ts";
-import { applyLogicalKeywords } from "./schema-logic.ts";
-import { applyUnevaluatedKeywords } from "./schema-unevaluated.ts";
+import { applyLogicalKeywords, parseInSequence } from "./schema-logic.ts";
+import { applyUnevaluatedKeywords, type EvaluationScope } from "./schema-unevaluated.ts";
 import { annotationSchemaKeywords, recognizedSchemaKeywords } from "./schema-keywords.ts";
 
 type ZodTypeAny = z.ZodType;
@@ -116,25 +116,27 @@ class SchemaConverter {
       : target;
   }
 
-  private isReadOnlyProperty(
+  private hasPropertyFlag(
     schema: unknown,
+    flag: "readOnly" | "writeOnly",
     seen = new Set<object>(),
     baseUri = this.baseUri,
   ): boolean {
     if (!schema || typeof schema !== "object" || seen.has(schema)) return false;
     seen.add(schema);
     const property = schema as Record<string, unknown>;
-    if (property.readOnly === true) return true;
+    if (property[flag] === true) return true;
 
     const propertyBaseUri = resolveSchemaBaseUri(property.$id, baseUri);
     return (
-      this.isReadOnlyProperty(
+      this.hasPropertyFlag(
         this.resolveReference(property, this.dynamicScope, propertyBaseUri),
+        flag,
         seen,
         propertyBaseUri,
       ) ||
       (Array.isArray(property.allOf) &&
-        property.allOf.some((branch) => this.isReadOnlyProperty(branch, seen, propertyBaseUri)))
+        property.allOf.some((branch) => this.hasPropertyFlag(branch, flag, seen, propertyBaseUri)))
     );
   }
 
@@ -170,7 +172,7 @@ class SchemaConverter {
     const siblingSchema = this.convertObject(siblings, dynamicScope, baseUri, false);
     return this.postProcessSchema(
       schema,
-      z.intersection(referenced, siblingSchema),
+      parseInSequence([referenced, siblingSchema]),
       dynamicScope,
       baseUri,
     );
@@ -203,15 +205,21 @@ class SchemaConverter {
       ? this.typeUnionSchema(schema)
       : this.typeSchema(schema);
 
-    if (schema.const !== undefined) {
-      result = z.intersection(result, z.literal(schema.const as string | number | boolean | null));
+    if (schema.nullable === true && !isNullSchema(schema)) result = result.nullable();
+
+    const stages: ZodTypeAny[] = [];
+    if (schema.const !== undefined) stages.push(this.enumSchema([schema.const]));
+    if (Array.isArray(schema.enum)) stages.push(this.enumSchema(schema.enum));
+    if (schema.oneOf) stages.push(this.oneOfSchema(schema.oneOf));
+    if (schema.anyOf) stages.push(this.unionSchema(schema.anyOf));
+    for (const branch of schema.allOf ?? []) stages.push(this.convert(branch));
+
+    // Untyped constraints such as minimum apply after the branch has decoded the wire value.
+    if (stages.length > 0) {
+      if (schema.type !== undefined) stages.unshift(result);
+      else if (!(result instanceof z.ZodAny)) stages.push(result);
+      result = parseInSequence(stages);
     }
-    if (Array.isArray(schema.enum)) {
-      result = z.intersection(result, this.enumSchema(schema.enum));
-    }
-    if (schema.oneOf) result = z.intersection(result, this.oneOfSchema(schema.oneOf));
-    if (schema.anyOf) result = z.intersection(result, this.unionSchema(schema.anyOf));
-    if (schema.allOf) result = z.intersection(result, this.allOfSchema(schema.allOf));
 
     return postprocess ? this.postProcessSchema(schema, result, dynamicScope, baseUri) : result;
   }
@@ -225,23 +233,31 @@ class SchemaConverter {
     let result = applyLogicalKeywords(schema, initial, (nestedSchema) =>
       this.convert(nestedSchema, dynamicScope, baseUri),
     );
-    result = applyUnevaluatedKeywords(
-      schema,
-      result,
-      (nestedSchema) => this.convert(nestedSchema, dynamicScope, baseUri),
-      this.options.resolveRef
-        ? (ref, refBaseUri) => this.options.resolveRef?.(ref, refBaseUri ?? baseUri)
-        : undefined,
-    );
-    if (schema.nullable === true && !isNullSchema(schema)) {
-      result = result.nullable();
+    if (schema.unevaluatedProperties !== undefined || schema.unevaluatedItems !== undefined) {
+      result = applyUnevaluatedKeywords(
+        schema,
+        result,
+        this.evaluationScope(dynamicScope, baseUri),
+      );
     }
 
     if (schema.default !== undefined && this.options.mode !== "response") {
-      result = result.default(schema.default);
+      result = result.prefault(schema.default);
     }
 
     return result;
+  }
+
+  private evaluationScope(anchors: object[], baseUri: string | undefined): EvaluationScope {
+    return {
+      convert: (schema) => this.convert(schema, anchors, baseUri),
+      resolve: (schema) => this.resolveReference(schema, anchors, baseUri),
+      child: (schema) =>
+        this.evaluationScope(
+          schema.$dynamicAnchor && !anchors.includes(schema) ? [...anchors, schema] : anchors,
+          resolveSchemaBaseUri(schema.$id, baseUri),
+        ),
+    };
   }
 
   private typeSchema(schema: Record<string, any>): ZodTypeAny {
@@ -324,20 +340,21 @@ class SchemaConverter {
     }
 
     if (validators.length === 0) return z.any();
-    return z.any().superRefine((value, ctx) => {
+    return z.any().transform((value, ctx) => {
       for (const validator of validators) {
         if (!validator.applies(value)) continue;
         const result = validator.schema.safeParse(value);
-        if (!result.success) {
-          for (const issue of result.error.issues) ctx.addIssue({ ...issue });
-        }
+        if (result.success) return result.data;
+        for (const issue of result.error.issues) ctx.addIssue({ ...issue });
+        return z.NEVER;
       }
+      return value;
     });
   }
 
   private typeUnionSchema(schema: Record<string, any>): ZodTypeAny {
     const types = (schema.type as unknown[]).filter((type) => type !== "null");
-    const schemas = types.map((type) => this.convert({ ...schema, type }));
+    const schemas = types.map((type) => this.typeSchema({ ...schema, type }));
     let result = this.unionSchemas(schemas);
     if ((schema.type as unknown[]).includes("null")) result = result.nullable();
     return result;
@@ -366,6 +383,18 @@ class SchemaConverter {
     }
 
     if (!this.options.coerce) return stringSchema;
+    if (schema.format === "binary" && this.options.mode === "request") {
+      // Multipart files include the original bytes and part metadata.
+      return z.union([
+        z.instanceof(Buffer),
+        z.object({
+          filename: z.string(),
+          contentType: z.string().optional(),
+          data: z.instanceof(Buffer),
+        }),
+        stringSchema,
+      ]);
+    }
     return z.preprocess(
       (value) => (value === undefined || value === null ? value : String(value)),
       stringSchema,
@@ -373,30 +402,29 @@ class SchemaConverter {
   }
 
   private numberSchema(schema: Record<string, any>, integer: boolean): ZodTypeAny {
-    let numberSchema: any = integer ? z.number().int() : z.number();
+    let numberSchema: any = z.number();
     const minimum = schema.minimum;
     const maximum = schema.maximum;
     const exclusiveMinimum = schema.exclusiveMinimum;
     const exclusiveMaximum = schema.exclusiveMaximum;
 
+    if (typeof minimum === "number")
+      numberSchema =
+        exclusiveMinimum === true ? numberSchema.gt(minimum) : numberSchema.min(minimum);
+    if (typeof maximum === "number")
+      numberSchema =
+        exclusiveMaximum === true ? numberSchema.lt(maximum) : numberSchema.max(maximum);
     if (typeof exclusiveMinimum === "number") numberSchema = numberSchema.gt(exclusiveMinimum);
-    else if (exclusiveMinimum === true && minimum !== undefined)
-      numberSchema = numberSchema.gt(minimum);
-    else if (minimum !== undefined) numberSchema = numberSchema.min(minimum);
-
     if (typeof exclusiveMaximum === "number") numberSchema = numberSchema.lt(exclusiveMaximum);
-    else if (exclusiveMaximum === true && maximum !== undefined)
-      numberSchema = numberSchema.lt(maximum);
-    else if (maximum !== undefined) numberSchema = numberSchema.max(maximum);
 
     if (schema.multipleOf !== undefined) numberSchema = numberSchema.multipleOf(schema.multipleOf);
     if (schema.format === "int32") {
       numberSchema = numberSchema.int().min(-2147483648).max(2147483647);
     } else if (schema.format === "int64") {
-      numberSchema = numberSchema
-        .int()
-        .min(-(2 ** 63))
-        .lt(2 ** 63);
+      numberSchema = numberSchema.min(-(2 ** 63)).lt(2 ** 63);
+    }
+    if (integer || schema.format === "int64") {
+      numberSchema = numberSchema.refine(Number.isInteger, "Expected an integer");
     }
     if (!this.options.coerce) return numberSchema;
     return z.preprocess((value) => {
@@ -422,7 +450,7 @@ class SchemaConverter {
 
     for (const [name, propertyValue] of Object.entries(schema.properties ?? {})) {
       const property = propertyValue as Record<string, any>;
-      if (this.options.mode === "request" && this.isReadOnlyProperty(property)) {
+      if (this.options.mode === "request" && this.hasPropertyFlag(property, "readOnly")) {
         required.delete(name);
         shape[name] =
           this.options.readOnlyInRequests === "reject"
@@ -432,7 +460,7 @@ class SchemaConverter {
             : z.unknown().optional();
         continue;
       }
-      if (this.options.mode === "response" && property?.writeOnly) {
+      if (this.options.mode === "response" && this.hasPropertyFlag(property, "writeOnly")) {
         required.delete(name);
         continue;
       }
@@ -454,15 +482,16 @@ class SchemaConverter {
       additionalProperties === false ||
       (additionalProperties && typeof additionalProperties === "object")
     ) {
+      const patterns = Object.entries(schema.patternProperties ?? {}).map(
+        ([pattern, propertySchema]) => [new RegExp(pattern), this.convert(propertySchema)] as const,
+      );
+      const additional =
+        additionalProperties && typeof additionalProperties === "object"
+          ? this.convert(additionalProperties)
+          : undefined;
       objectSchema = objectSchema.superRefine(
         (value: Record<string, unknown>, ctx: z.RefinementCtx) => {
-          const patterns = Object.entries(schema.patternProperties ?? {}).map(
-            ([pattern, propertySchema]) =>
-              [new RegExp(pattern), this.convert(propertySchema)] as const,
-          );
-
           for (const [key, item] of Object.entries(value)) {
-            if (key in shape) continue;
             const matchingPatterns = patterns.filter(([pattern]) => pattern.test(key));
             for (const [, validator] of matchingPatterns) {
               const result = validator.safeParse(item);
@@ -473,7 +502,7 @@ class SchemaConverter {
               }
             }
 
-            if (matchingPatterns.length > 0) continue;
+            if (matchingPatterns.length > 0 || Object.hasOwn(shape, key)) continue;
             if (additionalProperties === false) {
               ctx.addIssue({
                 code: "unrecognized_keys",
@@ -482,8 +511,8 @@ class SchemaConverter {
                 path: [key],
                 message: `Unrecognized key: ${key}`,
               });
-            } else if (additionalProperties && typeof additionalProperties === "object") {
-              const result = this.convert(additionalProperties).safeParse(item);
+            } else if (additional) {
+              const result = additional.safeParse(item);
               if (!result.success) {
                 for (const issue of result.error.issues) {
                   ctx.addIssue({ ...issue, path: [key, ...issue.path] });
@@ -545,6 +574,10 @@ class SchemaConverter {
   private enumSchema(values: unknown[]): ZodTypeAny {
     if (values.length === 0) return z.never();
     const schemas = values.map((value) => {
+      if (value && typeof value === "object") {
+        const expected = stableJson(value);
+        return z.any().refine((input) => stableJson(input) === expected, `Expected ${expected}`);
+      }
       const literal = z.literal(value as any);
       if (!this.options.coerce || (typeof value !== "number" && typeof value !== "boolean")) {
         return literal;
@@ -564,12 +597,6 @@ class SchemaConverter {
     return this.unionSchemas(schemas);
   }
 
-  private allOfSchema(schemas: unknown[]): ZodTypeAny {
-    const converted = schemas.map((schema) => this.convert(schema));
-    if (converted.length === 0) return z.any();
-    return converted.slice(1).reduce((left, right) => z.intersection(left, right), converted[0]);
-  }
-
   private unionSchema(schemas: unknown[]): ZodTypeAny {
     return this.unionSchemas(schemas.map((schema) => this.convert(schema)));
   }
@@ -578,15 +605,21 @@ class SchemaConverter {
     const converted = schemas.map((schema) => this.convert(schema));
     if (converted.length <= 1) return converted[0] ?? z.never();
 
-    return z.any().superRefine((value, ctx) => {
-      const matches = converted.filter((schema) => schema.safeParse(value).success).length;
-      if (matches !== 1) {
+    return z.any().transform((value, ctx) => {
+      const results = converted.map((schema) => schema.safeParse(value));
+      const matches = results.filter((result) => result.success);
+      if (matches.length === 1) return matches[0]!.data;
+      if (matches.length === 0) {
         ctx.addIssue({
-          code: "custom",
-          message:
-            matches === 0 ? "Value must match one schema" : "Value must match exactly one schema",
+          code: "invalid_union",
+          input: value,
+          errors: results.map((result) => result.error?.issues ?? []),
+          message: "Value must match one schema",
         });
+      } else {
+        ctx.addIssue({ code: "custom", message: "Value must match exactly one schema" });
       }
+      return z.NEVER;
     });
   }
 

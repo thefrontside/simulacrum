@@ -184,12 +184,10 @@ const inputSelectors = ({ createSelector, schema }: ExtendSimulationSelectors<Ex
     sha_or_path: string,
   ) => GitHubBlob | undefined = createSelector(
     schema.blobs.selectTableAsList,
-    (_state: AnyState, owner: string, repo: string, sha_or_path: string) => ({
-      owner,
-      repo,
-      sha_or_path,
-    }),
-    (blobs, { owner, repo, sha_or_path }) => {
+    (_state: AnyState, owner: string) => owner,
+    (_state: AnyState, _owner: string, repo: string) => repo,
+    (_state: AnyState, _owner: string, _repo: string, shaOrPath: string) => shaOrPath,
+    (blobs, owner, repo, sha_or_path) => {
       const blob = blobs.find(
         (blob) =>
           blob.owner === owner &&
@@ -203,11 +201,9 @@ const inputSelectors = ({ createSelector, schema }: ExtendSimulationSelectors<Ex
   const getBlobAtOwnerRepo: (state: AnyState, owner: string, repo: string) => GitHubBlob[] =
     createSelector(
       schema.blobs.selectTableAsList,
-      (_state: AnyState, owner: string, repo: string) => ({
-        owner,
-        repo,
-      }),
-      (blobs, { owner, repo }) => {
+      (_state: AnyState, owner: string) => owner,
+      (_state: AnyState, _owner: string, repo: string) => repo,
+      (blobs, owner, repo) => {
         const blob = blobs.filter((blob) => blob.owner === owner && blob.repo === repo);
         return blob;
       },

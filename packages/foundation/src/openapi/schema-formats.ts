@@ -1,5 +1,5 @@
 const rfc3339Date = /^(\d{4})-(\d{2})-(\d{2})$/;
-const rfc3339Time = /^(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)(Z|([+-])(\d{2})(?::?(\d{2}))?)$/i;
+const rfc3339Time = /^(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)(Z|([+-])(\d{2}):(\d{2}))$/i;
 const isoTime = /^(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)(Z|([+-])(\d{2})(?::?(\d{2}))?)?$/i;
 const uriCharacters = /^[A-Za-z0-9\-._~:/?#@!$&'()*+,;=%\x5B\x5D]*$/;
 const urlPattern =
@@ -98,13 +98,13 @@ export function validateFormatBounds(
     if (format === "date-time" || format === "iso-date-time") {
       const left = Date.parse(value);
       const right = Date.parse(bound);
-      return Number.isNaN(left) || Number.isNaN(right)
-        ? undefined
-        : left < right
-          ? -1
-          : left > right
-            ? 1
-            : 0;
+      if (Number.isNaN(left) || Number.isNaN(right)) return undefined;
+      if (left !== right) return left < right ? -1 : 1;
+      // Date.parse truncates fractions beyond milliseconds.
+      const fraction = (input: string) => input.match(/\.(\d+)/)?.[1]?.replace(/0+$/, "") ?? "";
+      const a = fraction(value);
+      const b = fraction(bound);
+      return a < b ? -1 : a > b ? 1 : 0;
     }
     if (format === "time") {
       const left = timeSeconds(value, rfc3339Time);
@@ -191,16 +191,15 @@ function validTime(value: string, expression: RegExp): boolean {
   if (!match) return false;
   const hour = Number(match[1]);
   const minute = Number(match[2]);
-  const second = Number(match[3]);
+  const second = Number(match[3].slice(0, 2));
   const zoneHour = Number(match[6] ?? 0);
   const zoneMinute = Number(match[7] ?? 0);
-  if (zoneHour > 23 || zoneMinute > 59) return false;
-  if (hour <= 23 && minute <= 59 && second < 60) return true;
+  if (hour > 23 || minute > 59 || zoneHour > 23 || zoneMinute > 59) return false;
+  if (second < 60) return true;
   if (second >= 61) return false;
   const zoneSign = match[5] === "-" ? -1 : 1;
-  const utcMinute = minute - zoneMinute * zoneSign;
-  const utcHour = hour - zoneHour * zoneSign - (utcMinute < 0 ? 1 : 0);
-  return (utcHour === 23 || utcHour === -1) && (utcMinute === 59 || utcMinute === -1);
+  const utcMinutes = hour * 60 + minute - (zoneHour * 60 + zoneMinute) * zoneSign;
+  return (utcMinutes + 1440) % 1440 === 1439;
 }
 
 function validDateTime(value: string, timezoneRequired: boolean): boolean {

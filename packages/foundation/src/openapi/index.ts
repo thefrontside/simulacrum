@@ -27,7 +27,8 @@ export type { ParsedOpenApiSpec, Operation, RouteInfo } from "./parser.ts";
 import { z } from "zod";
 import { openApiSchemaToZod } from "./schema.ts";
 import type { SchemaOptions } from "./schema.ts";
-import type { Operation } from "./parser.ts";
+import { resolveObjectReference, type Operation } from "./parser.ts";
+import { selectContent, normalizeMediaType } from "./response.ts";
 
 type ZodTypeAny = z.ZodType;
 
@@ -72,7 +73,7 @@ type RequestSchemaOptions = Pick<
 export function buildRequestValidators(
   operation: Operation,
   options: RequestSchemaOptions = {},
-): RequestValidators | null {
+): RequestValidators {
   const schemaOptions: SchemaOptions = {
     ...options,
     mode: "request",
@@ -89,17 +90,27 @@ export function buildRequestValidators(
     if (!location) continue;
 
     const list = grouped.get(location) ?? [];
-    list.push(parameter);
+    // Resolve only for wire decoding. Validation keeps the original schema and its siblings.
+    const decoded = {
+      ...parameter,
+      schema: resolveObjectReference(parameter.schema, operation.resolveRef),
+    };
+    list.push(decoded);
     grouped.set(location, list);
-    parameterSchemas.set(parameter, openParameterSchema(parameter, schemaOptions));
+    parameterSchemas.set(decoded, openParameterSchema(parameter, schemaOptions));
   }
 
   const body = requestBodySchema(operation);
   const queryParameters = grouped.get("query") ?? [];
-  const freeFormQuery = [...queryParameters]
+  const freeFormParameter = [...queryParameters]
     .reverse()
-    .find((parameter) => parameter.schema?.additionalProperties !== undefined)
-    ?.schema.additionalProperties;
+    .find(
+      (parameter) =>
+        (parameter.style ?? "form") === "form" &&
+        parameter.explode !== false &&
+        parameter.schema?.additionalProperties !== undefined,
+    );
+  const freeFormQuery = freeFormParameter?.schema.additionalProperties;
   const extraQuerySchema = openApiSchemaToZod(freeFormQuery ?? false, schemaOptions);
 
   return {
@@ -113,11 +124,14 @@ export function buildRequestValidators(
         body: input.body,
       } satisfies ParsedRequestData;
 
+      const extraQuery: Record<string, unknown> = {};
       for (const [name, value] of Object.entries(input.query)) {
         if (queryParameters.some((parameter) => consumesQueryKey(parameter, name))) continue;
         const result = extraQuerySchema.safeParse(value);
-        if (result.success) parsed.query[name] = result.data;
-        else
+        if (result.success) {
+          parsed.query[name] = result.data;
+          extraQuery[name] = result.data;
+        } else
           issues.push({
             code: "custom",
             path: ["query", name],
@@ -130,7 +144,11 @@ export function buildRequestValidators(
         const values = location === "query" ? { ...parsed.query } : { ...source };
 
         for (const parameter of locationParameters) {
-          const value = readParameterValue(parameter, source);
+          const value = readParameterValue(
+            parameter,
+            source,
+            parameter === freeFormParameter ? extraQuery : undefined,
+          );
           const name = parameterName(parameter);
           if (value !== undefined) values[name] = value;
           else delete values[name];
@@ -244,10 +262,14 @@ function parseRequestBody(
 
   // Express's JSON parser has already decoded JSON request bodies. Parsing a
   // string again here would change valid JSON string bodies into other values.
-  const parsedValue = parseContentValue(value, selected.mediaType, contentType, true);
+  const mediaType = normalizeMediaType(contentType) ?? selected.mediaType;
+  const parsedValue =
+    mediaType.startsWith("multipart/") && Buffer.isBuffer(value)
+      ? parseMultipart(value, contentType, selected.entry.schema, options.resolveRef)
+      : value;
   const schema = openApiSchemaToZod(selected.entry?.schema ?? true, {
     ...options,
-    coerce: !selected.mediaType.toLowerCase().includes("json"),
+    coerce: mediaType !== "application/json" && !mediaType.endsWith("+json"),
   });
   const result = schema.safeParse(parsedValue);
   return result.success
@@ -255,7 +277,11 @@ function parseRequestBody(
     : { success: false, error: result.error };
 }
 
-function readParameterValue(parameter: any, source: Record<string, unknown>): unknown {
+function readParameterValue(
+  parameter: any,
+  source: Record<string, unknown>,
+  extras?: Record<string, unknown>,
+): unknown {
   const name = parameterName(parameter);
   const style = parameter.style ?? defaultStyle(parameter.in);
   const explode = parameter.explode ?? style === "form";
@@ -263,9 +289,16 @@ function readParameterValue(parameter: any, source: Record<string, unknown>): un
     const raw = source[name];
     return parseContentValue(raw, selectContent(parameter.content, undefined)?.mediaType);
   }
-  const schema = parameter.content
-    ? selectContent(parameter.content, undefined)?.entry?.schema
-    : parameter.schema;
+  const schema = parameter.schema;
+  let raw = source[name];
+  if (typeof raw === "string") {
+    if (style === "label") raw = raw.replace(/^\./, "");
+    else if (style === "matrix") {
+      const prefix = `;${name}=`;
+      if (explode && schema?.type === "array") return raw.split(prefix).slice(1);
+      raw = raw.startsWith(prefix) ? raw.slice(prefix.length) : raw.replace(/^;/, "");
+    }
+  }
 
   if (style === "deepObject" && parameter.in === "query") {
     const value: Record<string, unknown> = {};
@@ -278,26 +311,27 @@ function readParameterValue(parameter: any, source: Record<string, unknown>): un
     return Object.keys(value).length > 0 ? value : source[name];
   }
 
-  if (schema?.type === "object" || schema?.properties) {
+  if (
+    schema?.type === "object" ||
+    schema?.properties ||
+    schema?.additionalProperties !== undefined
+  ) {
     if (explode && (parameter.in === "query" || parameter.in === "cookie")) {
-      const value: Record<string, unknown> = {};
+      const value: Record<string, unknown> = { ...extras };
       for (const property of Object.keys(schema.properties ?? {})) {
         if (source[property] !== undefined) value[property] = source[property];
       }
       if (Object.keys(value).length > 0) return value;
     }
 
-    const raw = source[name];
-    if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
-    return parseObject(raw, objectDelimiter(style));
+    return parseObject(raw, explode && style !== "form", style);
   }
 
-  const raw = source[name];
   if (schema?.type === "array") {
     if (Array.isArray(raw)) return raw;
     if (raw === undefined) return undefined;
     if (explode && style === "form") return [raw];
-    return splitValue(raw, arrayDelimiter(style));
+    return splitValue(raw, style === "label" && explode ? "." : arrayDelimiter(style));
   }
 
   return raw;
@@ -325,23 +359,37 @@ function arrayDelimiter(style: string): string {
   return ",";
 }
 
-function objectDelimiter(style: string): string {
-  return style === "form" || style === "simple" ? "," : ",";
-}
-
 function splitValue(value: unknown, delimiter: string): unknown[] {
   if (Array.isArray(value)) return value;
   if (typeof value !== "string") return [value];
   return value.split(delimiter);
 }
 
-function parseObject(value: unknown, delimiter: string): Record<string, unknown> | undefined {
+function parseObject(
+  value: unknown,
+  explode: boolean,
+  style: string,
+): Record<string, unknown> | undefined {
   if (value === undefined) return undefined;
   if (value && typeof value === "object" && !Array.isArray(value))
     return value as Record<string, unknown>;
   if (typeof value !== "string") return undefined;
 
+  const delimiter =
+    explode && style === "matrix"
+      ? ";"
+      : explode && style === "label"
+        ? "."
+        : arrayDelimiter(style);
   const parts = value.split(delimiter);
+  if (explode) {
+    return Object.fromEntries(
+      parts.map((part) => {
+        const separator = part.indexOf("=");
+        return separator < 0 ? [part, ""] : [part.slice(0, separator), part.slice(separator + 1)];
+      }),
+    );
+  }
   const result: Record<string, unknown> = {};
   for (let index = 0; index + 1 < parts.length; index += 2) {
     result[parts[index]] = parts[index + 1];
@@ -349,17 +397,9 @@ function parseObject(value: unknown, delimiter: string): Record<string, unknown>
   return result;
 }
 
-function parseContentValue(
-  value: unknown,
-  mediaType: string | undefined,
-  contentType?: string,
-  jsonAlreadyParsed = false,
-): unknown {
-  if (mediaType?.toLowerCase().startsWith("multipart/") && Buffer.isBuffer(value)) {
-    return parseMultipart(value, contentType);
-  }
+function parseContentValue(value: unknown, mediaType: string | undefined): unknown {
   if (typeof value !== "string") return value;
-  if (!jsonAlreadyParsed && mediaType?.toLowerCase().includes("json")) {
+  if (mediaType?.toLowerCase().includes("json")) {
     try {
       return JSON.parse(value);
     } catch {
@@ -369,7 +409,15 @@ function parseContentValue(
   return value;
 }
 
-function parseMultipart(value: Buffer, contentType: string | undefined): Record<string, unknown> {
+function parseMultipart(
+  value: Buffer,
+  contentType: string | undefined,
+  schema: unknown,
+  resolveRef: SchemaOptions["resolveRef"],
+): Record<string, unknown> {
+  const objectSchema = resolveObjectReference(schema, resolveRef) as
+    | Record<string, any>
+    | undefined;
   const boundary =
     contentType?.match(/boundary=(?:"([^"]+)"|([^;]+))/i)?.[1] ??
     contentType?.match(/boundary=(?:"([^"]+)"|([^;]+))/i)?.[2];
@@ -386,9 +434,18 @@ function parseMultipart(value: Buffer, contentType: string | undefined): Record<
     const name = headers.match(/name="([^"]+)"/i)?.[1];
     if (!name) continue;
     const filename = headers.match(/filename="([^"]*)"/i)?.[1];
-    result[name] = filename
-      ? { filename, contentType: headers.match(/content-type:\s*([^\r\n]+)/i)?.[1], data: body }
-      : body.toString("utf8");
+    const item =
+      filename !== undefined
+        ? { filename, contentType: headers.match(/content-type:\s*([^\r\n]+)/i)?.[1], data: body }
+        : body.toString("utf8");
+    const property = resolveObjectReference(objectSchema?.properties?.[name], resolveRef) as
+      | Record<string, any>
+      | undefined;
+    if (property?.type === "array") {
+      const items = result[name];
+      if (Array.isArray(items)) items.push(item);
+      else result[name] = [item];
+    } else result[name] = item;
   }
   return result;
 }
@@ -406,37 +463,6 @@ function splitBuffer(value: Buffer, delimiter: Buffer): Buffer[] {
     start = end + delimiter.length;
   }
   return parts;
-}
-
-function selectContent(
-  content: Record<string, any> | undefined,
-  contentType: string | undefined,
-): { mediaType: string; entry: any } | undefined {
-  if (!content) return undefined;
-  const normalized = normalizeMediaType(contentType);
-  if (normalized) {
-    const exact = Object.entries(content).find(
-      ([mediaType]) => normalizeMediaType(mediaType) === normalized,
-    );
-    if (exact) return { mediaType: exact[0], entry: exact[1] };
-
-    const wildcard = Object.entries(content).find(([mediaType]) => {
-      const [type] = mediaType.split("/");
-      return mediaType.endsWith("/*") && normalized.startsWith(`${type}/`);
-    });
-    if (wildcard) return { mediaType: wildcard[0], entry: wildcard[1] };
-    return undefined;
-  }
-
-  const preferred = Object.entries(content).find(
-    ([mediaType]) => normalizeMediaType(mediaType) === "application/json",
-  );
-  const first = preferred ?? Object.entries(content)[0];
-  return first ? { mediaType: first[0], entry: first[1] } : undefined;
-}
-
-function normalizeMediaType(contentType: string | undefined): string | undefined {
-  return contentType?.split(";", 1)[0]?.trim().toLowerCase() || undefined;
 }
 
 function isParameter(value: any): boolean {

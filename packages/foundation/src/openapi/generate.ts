@@ -3,6 +3,15 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import type { OpenApiDocument } from "./parser.ts";
 
+const reservedNames = new Set(
+  (
+    "arguments await break case catch class const continue debugger default delete do else enum eval " +
+    "export extends false finally for function if implements import in instanceof interface let new " +
+    "null package private protected public return static super switch this throw true try typeof " +
+    "var void while with yield"
+  ).split(" "),
+);
+
 export interface GenerateOpenApiTypesOptions {
   outputPath: string;
   exportName?: string;
@@ -19,14 +28,18 @@ export async function generateOpenApiTypes(
   options: GenerateOpenApiTypesOptions,
 ): Promise<void> {
   const exportName = options.exportName ?? "openapiDocument";
-  if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(exportName)) {
+  if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(exportName) || reservedNames.has(exportName)) {
     throw new Error(`Invalid generated OpenAPI export name: ${exportName}`);
   }
 
   const serialized = JSON.stringify(document, null, 2);
   if (!serialized) throw new Error("Cannot generate OpenAPI types from an empty document");
 
-  const documentHash = createHash("sha256").update(serialized).digest("hex");
+  const documentHash = createHash("sha256")
+    .update(exportName)
+    .update("\0")
+    .update(serialized)
+    .digest("hex");
   if (options.skipIfUnchanged && (await hasDocumentHash(options.outputPath, documentHash))) return;
 
   const source = [

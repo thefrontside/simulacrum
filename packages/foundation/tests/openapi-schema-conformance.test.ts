@@ -25,17 +25,65 @@ const formatsAssertedBySimulator = new Set([
   "uri-template",
   "uuid",
 ]);
-const knownSpecificationFormatGapCounts: Record<string, number> = {
-  "2020-12-date-time.json": 4,
-  "2020-12-duration.json": 2,
-  "2020-12-ecmascript-regex.json": 1,
-  "2020-12-email.json": 13,
-  "2020-12-hostname.json": 24,
-  "2020-12-time.json": 5,
-  "2020-12-uri-reference.json": 3,
-  "2020-12-uri-template.json": 3,
-  "2020-12-uri.json": 1,
-  "2020-12-uuid.json": 1,
+const knownSpecificationFormatGaps: Record<string, string[]> = {
+  "2020-12-duration.json": [
+    "years and days cannot appear without months",
+    "hours and seconds cannot appear without minutes",
+  ],
+  "2020-12-ecmascript-regex.json": ["when used as a pattern"],
+  "2020-12-email.json": [
+    "a quoted string with a space in the local part is valid",
+    "a quoted string with a double dot in the local part is valid",
+    "a quoted string with a @ in the local part is valid",
+    "an IPv4-address-literal after the @ is valid",
+    "an IPv6-address-literal after the @ is valid",
+    "an empty quoted string in the local part is valid",
+    "a quoted string containing only a space in the local part is valid",
+    "a quoted string with no special characters in the local part is valid",
+    "a quoted pair in the local part is valid",
+    "an escaped double quote in the local part is valid",
+    "an escaped backslash in the local part is valid",
+    "a single-label domain is valid",
+    "a lowercase IPv6 tag in an address literal is valid",
+  ],
+  "2020-12-hostname.json": [
+    "trailing dot",
+    "invalid Punycode",
+    "contains illegal char U+302E Hangul single dot tone mark",
+    "Begins with a Spacing Combining Mark",
+    "Begins with a Nonspacing Mark",
+    "Begins with an Enclosing Mark",
+    "Exceptions that are DISALLOWED, right-to-left chars",
+    "Exceptions that are DISALLOWED, left-to-right chars",
+    "MIDDLE DOT with no preceding 'l'",
+    "MIDDLE DOT with nothing preceding",
+    "MIDDLE DOT with no following 'l'",
+    "MIDDLE DOT with nothing following",
+    "Greek KERAIA not followed by Greek",
+    "Greek KERAIA not followed by anything",
+    "Hebrew GERESH not preceded by Hebrew",
+    "Hebrew GERESH not preceded by anything",
+    "Hebrew GERSHAYIM not preceded by Hebrew",
+    "Hebrew GERSHAYIM not preceded by anything",
+    "KATAKANA MIDDLE DOT with no Hiragana, Katakana, or Han",
+    "KATAKANA MIDDLE DOT with no other characters",
+    "Arabic-Indic digits mixed with Extended Arabic-Indic digits",
+    "ZERO WIDTH JOINER not preceded by Virama",
+    "ZERO WIDTH JOINER not preceded by anything",
+    'contains "--" in the 3rd and 4th position',
+  ],
+  "2020-12-uri-reference.json": [
+    "square brackets outside an authority",
+    "more than one at-sign in the authority",
+    "a colon in the first segment of a relative-path reference",
+  ],
+  "2020-12-uri-template.json": [
+    "a dotted variable name is valid",
+    "a delete character in a literal is invalid",
+    "an apostrophe in a literal is valid",
+  ],
+  "2020-12-uri.json": ["square brackets are not allowed in a path segment"],
+  "2020-12-uuid.json": ["URN prefixed UUID is invalid"],
 };
 
 interface FormatFixtureTest {
@@ -300,14 +348,12 @@ describe("JSON Schema 2020-12 conformance", () => {
               ? fixture.valid
               : true;
           if (actual !== expected) {
-            mismatches.push(
-              `${group.description}: ${fixture.description} (expected ${expected}, simulator ${actual})`,
-            );
+            mismatches.push(fixture.description);
           }
         }
       }
-      expect(mismatches, `${filename} known JSON Schema format gaps`).toHaveLength(
-        knownSpecificationFormatGapCounts[filename] ?? 0,
+      expect(mismatches, `${filename} known JSON Schema format gaps`).toEqual(
+        knownSpecificationFormatGaps[filename] ?? [],
       );
     });
   }
@@ -347,6 +393,82 @@ describe("JSON Schema 2020-12 conformance", () => {
         ).toBe(fixture.valid);
       }
     }
+  });
+
+  test("compares date-time bounds beyond millisecond precision", () => {
+    const schema = openApiSchemaToZod({
+      type: "string",
+      format: "date-time",
+      formatExclusiveMinimum: "2025-01-01T00:00:00.1234Z",
+    });
+    expect(schema.safeParse("2025-01-01T01:00:00.12340+01:00").success).toBe(false);
+    expect(schema.safeParse("2025-01-01T00:00:00.12341Z").success).toBe(true);
+  });
+
+  test("tracks conditional and nested unevaluated coverage without rechecking allOf", () => {
+    let checks = 0;
+    const validator = openApiSchemaToZod(
+      {
+        if: { properties: { kind: { const: "item" } } },
+        allOf: [{ properties: { name: { type: "string", format: "custom" } } }],
+        unevaluatedProperties: false,
+      },
+      {
+        formatValidators: {
+          custom: () => {
+            checks++;
+            return true;
+          },
+        },
+      },
+    );
+    expect(validator.safeParse({ kind: "item", name: "ok" }).success).toBe(true);
+    expect(checks).toBe(1);
+    expect(validator.safeParse({ kind: "item", constructor: "extra" }).success).toBe(false);
+    expect(
+      openApiSchemaToZod({
+        allOf: [{ unevaluatedProperties: true }],
+        unevaluatedProperties: false,
+      }).safeParse({ key: 1 }).success,
+    ).toBe(true);
+    expect(
+      openApiSchemaToZod({
+        allOf: [{ unevaluatedItems: { type: "string" } }],
+        unevaluatedItems: false,
+      }).safeParse(["item"]).success,
+    ).toBe(true);
+  });
+
+  test("keeps the resource scope for nested references, patterns and additional properties", () => {
+    const schema = {
+      $id: "https://example.com/root",
+      $defs: {
+        nested: {
+          $id: "nested",
+          $defs: { local: { $anchor: "base", properties: { id: { type: "integer" } } } },
+          $dynamicRef: "#base",
+        },
+        record: {
+          $id: "record",
+          $defs: { number: { $anchor: "number", type: "integer" } },
+          type: "object",
+          patternProperties: { "^x": { $ref: "#number" } },
+          additionalProperties: { $ref: "#number" },
+        },
+      },
+      allOf: [{ $ref: "nested" }],
+      unevaluatedProperties: false,
+    };
+    const resolveRef = createOpenApiRefResolver(schema);
+    const validator = openApiSchemaToZod(schema, { resolveRef });
+    expect(validator.safeParse({ id: 2 }).success).toBe(true);
+    expect(validator.safeParse({ id: 2, extra: 1 }).success).toBe(false);
+    const record = openApiSchemaToZod({ $id: schema.$id, $ref: "record" }, { resolveRef });
+    expect(record.safeParse({ x: 1, other: 2 }).success).toBe(true);
+    expect(record.safeParse({ x: "bad", other: "bad" })).toMatchObject({
+      success: false,
+      error: { issues: [{ path: ["x"] }, { path: ["other"] }] },
+    });
   });
 
   test("recursive local references", () => {

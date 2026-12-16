@@ -26,8 +26,7 @@ import {
 import type { GenerateOpenApiTypesOptions } from "./openapi/index.ts";
 import { openApiSchemaToZod } from "./openapi/schema.ts";
 import type { OpenApiFormatValidators } from "./openapi/schema.ts";
-import type { Operation } from "./openapi/parser.ts";
-import type { OpenApiDocument, ParsedOpenApiSpec } from "./openapi/parser.ts";
+import type { OpenApiDocument, Operation } from "./openapi/parser.ts";
 import type { ParsedRequestData, RawRequestData } from "./openapi/index.ts";
 import type {
   OpenApiOperationId,
@@ -66,10 +65,10 @@ import type {
 import type { RecursivePartial } from "./store/types.ts";
 import { apiProxy } from "./middleware/proxy.ts";
 import { delayMiddleware } from "./middleware/delay.ts";
-import { generateRoutesHTML } from "./routeTemplate.ts";
+import { generateRoutesHTML, routeDetailUrl } from "./routeTemplate.ts";
 import { createAppServer } from "./server.ts";
 import { createDiagnosticEvents } from "./diagnostic-events.ts";
-import { sleep, type AnyState, type IdProp } from "starfx";
+import { sleep, type IdProp } from "starfx";
 export { foundationCLI, foundationCLIOptions, runFoundationCLI } from "./cli.ts";
 
 function isSimulationPath(pathname: string | undefined) {
@@ -155,7 +154,6 @@ export type OpenApiHandlerReturnFor<Document, OperationId extends PropertyKey> =
   | Promise<void | ExpressResponse | OpenApiResponseFor<Document, OperationId>>;
 
 // Keep the public handler map compatible with operation-specific request types.
-// The runtime always supplies the parsed request for the matched operation.
 type SimulationHandlerFunctions = {
   bivarianceHack(
     parsed: ParsedRequestData,
@@ -276,7 +274,6 @@ export function createFoundationSimulationServer<
     ) => HandlerEntries<SimulationHandlerFunctions>;
     apiRoot?: string;
     additionalOptions?: {
-      validate?: boolean;
       strictSchemas?: boolean;
       formatValidators?: OpenApiFormatValidators;
       readOnlyInRequests?: "ignore" | "reject";
@@ -306,10 +303,18 @@ export function createFoundationSimulationServer<
     const initializeOpenApi: (() => Promise<void>)[] = [];
     let catchAllRegistered = false;
     const openapiDocuments = new Map<string, OpenApiDocument>();
-    const openapiOperations = new Map<
+    const routeDefinitions = new Map<
       string,
-      { operation: Operation; specId: string; validation: boolean }
+      { route: SimulationRoute; openapi: { operation: Operation; specId: string } | undefined }
     >();
+    function recordRoute(
+      route: SimulationRoute,
+      openapi?: { operation: Operation; specId: string },
+    ) {
+      const id = normalizeRouteId(`${route.method}:${route.url}`);
+      // Discovery lists the first registration for each method and path.
+      if (!routeDefinitions.has(id)) routeDefinitions.set(id, { route, openapi });
+    }
     const routeContractEntries = new Map(
       Object.entries(routeContracts ?? {}).map(([key, contract]) => [
         normalizeRouteId(key),
@@ -325,7 +330,13 @@ export function createFoundationSimulationServer<
     const proxy = proxyAndSave ? apiProxy(proxyAndSave) : undefined;
     if (proxy) {
       app.use((req, res, next) => {
-        if (isSimulationPath(req.path)) return next();
+        if (
+          isSimulationPath(req.path) ||
+          req.path === simulationInfoPage ||
+          req.path === simulationRoutesPage ||
+          req.path.startsWith(`${simulationRoutesPage}/`)
+        )
+          return next();
         return proxy(req, res, next);
       });
     }
@@ -358,7 +369,6 @@ export function createFoundationSimulationServer<
     );
 
     let simulationStore = createSimulationStore(extendStore);
-    const simulationRoutes = [] as ((s: AnyState) => void)[];
     app.use(delayMiddleware(delayResponses));
 
     app.use((req, _res, next) => {
@@ -414,19 +424,15 @@ export function createFoundationSimulationServer<
               const routeId = normalizeRouteId(`${stack.method}:${url}`);
               const contract = routeContractEntries.get(routeId);
               const responseStatuses = contract ? routeContractStatusCodes(contract) : [200];
-              simulationRoutes.push(
-                simulationStore.schema.simulationRoutes.add({
-                  [routeId]: {
-                    type: "JSON",
-                    behavior: "handler-backed",
-                    url,
-                    method: stack.method as SimulationRoute["method"],
-                    calls: 0,
-                    defaultCode: defaultStatusFromCodes(responseStatuses),
-                    responses: responseStatuses,
-                  },
-                }),
-              );
+              recordRoute({
+                type: "JSON",
+                behavior: "handler-backed",
+                url,
+                method: stack.method as SimulationRoute["method"],
+                calls: 0,
+                defaultCode: defaultStatusFromCodes(responseStatuses),
+                responses: responseStatuses,
+              });
             }
           }
         }
@@ -450,51 +456,18 @@ export function createFoundationSimulationServer<
             fs.createReadStream(filename).pipe(res);
           });
 
-          simulationRoutes.push(
-            simulationStore.schema.simulationRoutes.add({
-              [`get:${route}`]: {
-                type: "JSON",
-                behavior: "static-json",
-                url: route,
-                method: "get",
-                calls: 0,
-                defaultCode: 200,
-                responses: [200],
-              },
-            }),
-          );
+          recordRoute({
+            type: "JSON",
+            behavior: "static-json",
+            url: route,
+            method: "get",
+            calls: 0,
+            defaultCode: 200,
+            responses: [200],
+          });
         }
       }
     }
-
-    const recordOpenApiRoutes = (
-      parsedSpec: ParsedOpenApiSpec,
-      specId: string,
-      validation: boolean,
-      hasHandler: (id: string) => boolean,
-    ) => {
-      const routes: Record<string, SimulationRoute> = {};
-      for (const route of parsedSpec.routes.values()) {
-        const { operation, expressPath: url } = route;
-        const routeId = `${route.method}:${url}`;
-        openapiOperations.set(normalizeRouteId(routeId), { operation, specId, validation });
-        routes[routeId] = {
-          type: "OpenAPI",
-          behavior:
-            operation.operationId && hasHandler(operation.operationId)
-              ? "handler-backed"
-              : "oas-generated",
-          ...(operation.operationId ? { operationId: operation.operationId } : {}),
-          validation,
-          url,
-          method: route.method as SimulationRoute["method"],
-          calls: 0,
-          defaultCode: defaultResponseStatus(operation),
-          responses: responseStatusCodes(operation),
-        };
-      }
-      simulationRoutes.push(simulationStore.schema.simulationRoutes.add(routes));
-    };
 
     if (openapi) {
       const mockResponseForOperation = createMockResponseGenerator();
@@ -530,131 +503,114 @@ export function createFoundationSimulationServer<
               );
             });
             for (const routeInfo of orderedRoutes) {
-              let handler = routeInfo.operation.operationId
-                ? flatHandlers[routeInfo.operation.operationId]
+              const { operation, method, expressPath: url } = routeInfo;
+              const routeId = normalizeRouteId(`${method}:${url}`);
+              const handler = operation.operationId
+                ? flatHandlers[operation.operationId]
                 : undefined;
-              let validate = additionalOptions?.validate ?? true;
               let requestValidators: ReturnType<typeof buildRequestValidators> | undefined;
               const responseSchemas = new Map<
                 string,
                 ReturnType<typeof openApiSchemaToZod> | null
               >();
 
-              const getRequestValidators = () => {
-                if (requestValidators === undefined) {
-                  requestValidators = validate
-                    ? buildRequestValidators(routeInfo.operation, {
-                        ...(additionalOptions?.strictSchemas ? { strictSchemas: true } : {}),
-                        ...(additionalOptions?.formatValidators
-                          ? { formatValidators: additionalOptions.formatValidators }
-                          : {}),
-                        ...(additionalOptions?.readOnlyInRequests
-                          ? { readOnlyInRequests: additionalOptions.readOnlyInRequests }
-                          : {}),
-                      })
-                    : null;
+              router.all(url.replace(/\/+$/, "") || "/", async (req, res, next) => {
+                if (req.method.toLowerCase() !== method) return next("route");
+
+                const matchedUrl = req.url;
+                const requestUrl = requestUrls.get(req) ?? matchedUrl;
+                req.url = requestUrl;
+                const nextRoute: ExpressNextFunction = (error?: unknown) => {
+                  req.url = matchedUrl;
+                  next(error);
+                };
+                const rawRequest: RawRequestData = {
+                  params: Object.fromEntries(
+                    Object.entries(req.params).map(([name, value]) => [
+                      routeInfo.pathParameterAliases[name] ?? name,
+                      value,
+                    ]),
+                  ),
+                  query: req.query as Record<string, unknown>,
+                  headers: normalizeHeaders(req.headers),
+                  cookies: parseCookies(req.headers.cookie),
+                  body: req.body,
+                  contentType: req.headers["content-type"],
+                };
+                requestValidators ??= buildRequestValidators(operation, additionalOptions);
+                const validation = requestValidators.safeParse(rawRequest);
+                if (!validation.success) {
+                  return res.status(400).json({ err: validation.error.issues });
                 }
-                return requestValidators;
-              };
+                const parsed = validation.data;
 
-              router.all(
-                routeInfo.expressPath.replace(/\/+$/, "") || "/",
-                async (req, res, next) => {
-                  if (req.method.toLowerCase() !== routeInfo.method) return next("route");
+                const routeMetadata = simulationStore.schema.simulationRoutes.selectById(
+                  simulationStore.store.getState(),
+                  { id: routeId },
+                );
 
-                  const matchedUrl = req.url;
-                  const requestUrl = requestUrls.get(req) ?? matchedUrl;
-                  req.url = requestUrl;
-                  const nextRoute: ExpressNextFunction = (error?: unknown) => {
-                    req.url = matchedUrl;
-                    next(error);
+                if (handler) {
+                  const restoreResponse = wrapOpenApiResponse(res, {
+                    operation,
+                    responseSchemas,
+                    method: req.method,
+                    verbose,
+                    strictSchemas: additionalOptions?.strictSchemas,
+                    formatValidators: additionalOptions?.formatValidators,
+                  });
+                  const nextHandler: ExpressNextFunction = (error?: unknown) => {
+                    restoreResponse();
+                    nextRoute(error);
                   };
-                  const rawRequest: RawRequestData = {
-                    params: Object.fromEntries(
-                      Object.entries(req.params).map(([name, value]) => [
-                        routeInfo.pathParameterAliases[name] ?? name,
-                        value,
-                      ]),
-                    ),
-                    query: req.query as Record<string, unknown>,
-                    headers: normalizeHeaders(req.headers),
-                    cookies: parseCookies(req.headers.cookie),
-                    body: req.body,
-                    contentType: req.headers["content-type"],
-                  };
-                  let parsed: ParsedRequestData = rawRequest;
 
-                  const validators = getRequestValidators();
-                  if (validators) {
-                    let result = validators.safeParse(rawRequest);
-                    if (!result.success) {
-                      return res.status(400).json({ err: result.error.issues });
-                    }
-                    parsed = result.data as ParsedRequestData;
+                  try {
+                    const result = await handler(parsed, req, res, nextHandler, routeMetadata);
+                    if (isJsonHandlerResult(result))
+                      return res.status(result.status).json(result.json);
+                  } catch (error) {
+                    nextHandler(error);
                   }
-
-                  let routeId = `${routeInfo.method}:${routeInfo.expressPath}`;
-                  let routeMetadata = simulationStore.schema.simulationRoutes.selectById(
-                    simulationStore.store.getState(),
-                    { id: routeId },
-                  );
-
-                  if (handler) {
-                    const restoreResponse = wrapOpenApiResponse(res, {
-                      operation: routeInfo.operation,
-                      responseSchemas,
-                      validate,
-                      method: req.method,
-                      verbose,
-                      strictSchemas: additionalOptions?.strictSchemas,
-                      formatValidators: additionalOptions?.formatValidators,
+                } else {
+                  const statusCode =
+                    routeMetadata.url === "" ? undefined : routeMetadata.defaultCode;
+                  let responseMock: ReturnType<typeof mockResponseForOperation>;
+                  try {
+                    responseMock = mockResponseForOperation(
+                      operation,
+                      parsedSpec.document,
+                      statusCode,
+                      additionalOptions,
+                      parsed.params,
+                    );
+                  } catch (error) {
+                    return res.status(500).json({
+                      error: error instanceof Error ? error.message : String(error),
                     });
-                    const nextHandler: ExpressNextFunction = (error?: unknown) => {
-                      restoreResponse();
-                      nextRoute(error);
-                    };
-
-                    try {
-                      const result = await handler(parsed, req, res, nextHandler, routeMetadata);
-                      if (isJsonHandlerResult(result))
-                        return res.status(result.status).json(result.json);
-                    } catch (error) {
-                      nextHandler(error);
-                    }
-                  } else {
-                    const statusCode =
-                      routeMetadata.url === "" ? undefined : routeMetadata.defaultCode;
-                    let responseMock: ReturnType<typeof mockResponseForOperation>;
-                    try {
-                      responseMock = mockResponseForOperation(
-                        routeInfo.operation,
-                        parsedSpec.document,
-                        statusCode,
-                        additionalOptions,
-                        parsed.params,
-                      );
-                    } catch (error) {
-                      return res.status(500).json({
-                        error: error instanceof Error ? error.message : String(error),
-                      });
-                    }
-                    const { status, mock, contentType } = responseMock;
-                    const response = res.status(status);
-                    if (contentType) response.set("Content-Type", contentType);
-                    if (!contentType || isJsonMediaType(contentType)) return response.json(mock);
-                    const body =
-                      typeof mock === "string" || Buffer.isBuffer(mock)
-                        ? mock
-                        : JSON.stringify(mock);
-                    return response.send(body);
                   }
+                  const { status, mock, contentType } = responseMock;
+                  const response = res.status(status);
+                  if (contentType) response.set("Content-Type", contentType);
+                  if (!contentType || isJsonMediaType(contentType)) return response.json(mock);
+                  const body =
+                    typeof mock === "string" || Buffer.isBuffer(mock) ? mock : JSON.stringify(mock);
+                  return response.send(body);
+                }
+              });
+              recordRoute(
+                {
+                  type: "OpenAPI",
+                  behavior: handler ? "handler-backed" : "oas-generated",
+                  ...(operation.operationId ? { operationId: operation.operationId } : {}),
+                  validation: true,
+                  url,
+                  method: method as SimulationRoute["method"],
+                  calls: 0,
+                  defaultCode: defaultResponseStatus(operation),
+                  responses: responseStatusCodes(operation),
                 },
+                { operation, specId },
               );
             }
-
-            recordOpenApiRoutes(parsedSpec, specId, additionalOptions?.validate ?? true, (id) =>
-              Object.hasOwn(flatHandlers, id),
-            );
           }),
         );
       }
@@ -706,12 +662,10 @@ export function createFoundationSimulationServer<
 
     app.get(`${simulationRoutesPage}/:method/{*routePath}`, (req, res) => {
       const method = String(req.params.method ?? "").toLowerCase();
-      const routeSegments: unknown = req.params.routePath;
-      const routePath = Array.isArray(routeSegments)
-        ? `/${routeSegments.join("/")}`
-        : typeof routeSegments === "string" && routeSegments.length > 0
-          ? `/${routeSegments}`
-          : "/";
+      // Express omits the final slash from wildcard params. Use the original
+      // path so the lookup matches the exact route advertised in the inventory.
+      const suffix = req.path.slice(simulationRoutesPage.length + 1);
+      const routePath = decodeURIComponent(suffix.slice(suffix.indexOf("/")));
       const routeId = normalizeRouteId(`${method}:${routePath}`);
       const route = simulationStore.schema.simulationRoutes.selectById(
         simulationStore.store.getState(),
@@ -719,12 +673,12 @@ export function createFoundationSimulationServer<
       );
       if (!route || route.url === "") return res.status(404).json({ error: "Route not found" });
 
-      const openapiOperation = openapiOperations.get(routeId);
+      const openapiOperation = routeDefinitions.get(routeId)?.openapi;
       const routeContract = routeContractEntries.get(routeId);
       const contract = openapiOperation
         ? {
             source: "openapi",
-            validation: openapiOperation.validation,
+            validation: route.validation,
             operationId: openapiOperation.operation.operationId,
             operation: openapiOperation.operation,
             request: {
@@ -750,6 +704,10 @@ export function createFoundationSimulationServer<
       });
     });
 
+    async function registerOpenApiRoutes() {
+      for (const initialize of initializeOpenApi) await initialize();
+    }
+
     let ready: Promise<void> | undefined;
     const ensureReady = () =>
       (ready ??= Promise.all([
@@ -757,9 +715,16 @@ export function createFoundationSimulationServer<
           // Give the store's child scopes a chance to initialize.
           yield* sleep(0);
         }),
-        ...initializeOpenApi.map((initialize) => initialize()),
+        registerOpenApiRoutes(),
       ]).then(() => {
-        simulationStore.store.dispatch(simulationStore.actions.batchUpdater(simulationRoutes));
+        const routes = Object.fromEntries(
+          [...routeDefinitions].map(([id, { route }]) => [id, route]),
+        );
+        simulationStore.store.dispatch(
+          simulationStore.actions.batchUpdater([
+            simulationStore.schema.simulationRoutes.add(routes),
+          ]),
+        );
       }));
 
     const genericAppServer = createAppServer(app, protocol);
@@ -793,8 +758,8 @@ export function createFoundationSimulationServer<
         await Promise.all(
           documents.map((document, index) =>
             generateOpenApiTypes(document, {
+              ...options,
               outputPath: outputPaths[index]!,
-              ...(options.exportName ? { exportName: options.exportName } : {}),
             }),
           ),
         );
@@ -914,15 +879,6 @@ function normalizeRouteId(routeId: string): string {
   return `${method}:${routePath.startsWith("/") ? routePath : `/${routePath}`}`;
 }
 
-function routeDetailUrl(base: string, method: string, routePath: string): string {
-  const encodedPath = routePath
-    .split("/")
-    .filter(Boolean)
-    .map((segment) => encodeURIComponent(segment))
-    .join("/");
-  return `${base.replace(/\/$/, "")}/${method.toUpperCase()}${encodedPath ? `/${encodedPath}` : ""}`;
-}
-
 function serializeRouteContract(contract: RouteContract) {
   const request = Object.fromEntries(
     Object.entries(contract.request ?? {}).map(([location, schema]) => [
@@ -1038,15 +994,13 @@ function wrapOpenApiResponse(
   options: {
     operation: Operation;
     responseSchemas: Map<string, ReturnType<typeof openApiSchemaToZod> | null>;
-    validate: boolean;
     method: string;
     verbose: boolean | undefined;
     strictSchemas: boolean | undefined;
     formatValidators: OpenApiFormatValidators | undefined;
   },
 ): () => void {
-  const { operation, responseSchemas, validate, method, verbose, strictSchemas, formatValidators } =
-    options;
+  const { operation, responseSchemas, method, verbose, strictSchemas, formatValidators } = options;
   const originalSend = res.send;
   const originalEnd = res.end;
   let restored = false;
@@ -1070,33 +1024,35 @@ function wrapOpenApiResponse(
   res.end = ((chunk?: unknown, encoding?: BufferEncoding, callback?: () => void) => {
     if (!res.headersSent && method !== "HEAD" && ![204, 205, 304].includes(res.statusCode)) {
       ensureContentType();
-      if (validate) {
-        const result = validateResponse(
-          typeof chunk === "function" ? undefined : chunk,
-          operation,
-          res.statusCode,
-          res.get("content-type"),
-          responseSchemas,
-          strictSchemas,
-          formatValidators,
-        );
-        if (!result.success) {
-          if (verbose) console.dir({ errors: result.errors, operation }, { depth: 10 });
-          const status = res.statusCode;
-          restore();
-          res.removeHeader("ETag");
-          res.removeHeader("Content-Length");
-          res.removeHeader("Content-Encoding");
-          return res
-            .status(502)
-            .type("application/json")
-            .json({
-              status: 502,
-              err: result.errors,
-              response: { status, json: chunk },
-              operation,
-            });
-        }
+      const result = validateResponse(
+        typeof chunk === "string" && typeof encoding === "string"
+          ? Buffer.from(chunk, encoding)
+          : typeof chunk === "function"
+            ? undefined
+            : chunk,
+        operation,
+        res.statusCode,
+        res.get("content-type"),
+        responseSchemas,
+        strictSchemas,
+        formatValidators,
+      );
+      if (!result.success) {
+        if (verbose) console.dir({ errors: result.errors, operation }, { depth: 10 });
+        const status = res.statusCode;
+        restore();
+        res.removeHeader("ETag");
+        res.removeHeader("Content-Length");
+        res.removeHeader("Content-Encoding");
+        return res
+          .status(502)
+          .type("application/json")
+          .json({
+            status: 502,
+            err: result.errors,
+            response: { status, json: chunk },
+            operation,
+          });
       }
     }
     return Reflect.apply(originalEnd, res, [chunk, encoding, callback]);

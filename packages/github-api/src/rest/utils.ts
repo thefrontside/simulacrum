@@ -1,88 +1,89 @@
-import type { GitHubBlob } from "../store/entities.ts";
+import type { GitHubBlob, GitHubUser } from "../store/entities.ts";
 
-export const blobAsBase64 = ({
-  blob,
-  host,
-  owner,
-  repo,
-  ref,
-}: {
-  blob: GitHubBlob;
-  host: string;
-  owner: string;
-  repo: string;
-  ref: string;
-}) => ({
-  content: blob.encoding === "base64" ? blob.content : Buffer.from(blob.content).toString("base64"),
-  encoding: "base64",
-  url: `${host}/repos/${owner}/${repo}/contents/${ref}`,
-  sha: "-------",
-  size: 9999,
-  node_id: "node_id",
-});
+function blobMetadata(blob: GitHubBlob, host: string) {
+  return {
+    url: `${host}/repos/${blob.owner}/${blob.repo}/git/blobs/${blob.sha}`,
+    sha: blob.sha,
+    size: Buffer.byteLength(blob.content, blob.encoding === "base64" ? "base64" : "utf8"),
+  };
+}
 
-export const gitTrees = ({
-  blobs,
-  host,
-  owner,
-  repo,
-  ref,
-}: {
-  blobs: GitHubBlob[];
-  host: string;
-  owner: string;
-  repo: string;
-  ref: string;
-}) => {
+export function blobAsBase64(blob: GitHubBlob, host: string) {
+  return {
+    ...blobMetadata(blob, host),
+    content:
+      blob.encoding === "base64" ? blob.content : Buffer.from(blob.content).toString("base64"),
+    encoding: "base64",
+    node_id: blob.sha,
+  };
+}
+
+export function fileContents(blob: GitHubBlob, host: string) {
+  const data = blobAsBase64(blob, host);
+  const url = `${host}/repos/${blob.owner}/${blob.repo}/contents/${encodeURIComponent(blob.path)}`;
+  return {
+    ...data,
+    type: "file",
+    name: blob.path.split("/").at(-1),
+    path: blob.path,
+    url,
+    git_url: data.url,
+    html_url: null,
+    download_url: null,
+    _links: { self: url, git: data.url, html: null },
+  };
+}
+
+export function gitTrees(blobs: GitHubBlob[], host: string, ref: string) {
   const tree = blobs.map((blob) => ({
     path: blob.path,
     mode: "100644",
     type: "blob",
-    size: 9999,
-    sha: blob.sha,
-    // should be like /git/blobs/44b4fc6d56897b048c772eb4087f854f46256132,
-    //  but just need to return a file with content in base64
-    url: `${host}/repos/${blob.owner}/${blob.repo}/git/blobs/${blob.sha}`,
+    ...blobMetadata(blob, host),
   }));
-
+  const { owner, repo } = blobs[0]!;
   return {
     sha: ref,
-    url: `${host}/repos/${owner}/${repo}/trees/${ref}`,
+    url: `${host}/repos/${owner}/${repo}/git/trees/${ref}`,
     tree,
     truncated: false,
   };
-};
+}
 
-export const commitStatusResponse = ({
-  host,
-  owner,
-  repo,
-  ref,
-}: {
-  host: string;
-  owner: string;
-  repo: string;
-  ref: string;
-}) => ({
-  state: "success",
-  statuses: [],
-  sha: ref,
-  total_count: 2,
-  repository: {
-    id: 1296269,
-    node_id: "MDEwOlJlcG9zaXRvcnkxMjk2MjY5",
-    name: repo,
-    full_name: `${owner}/${repo}`,
-    owner: {
-      login: "octocat",
-      id: 1,
-      type: "User",
-      site_admin: false,
-    },
-    private: false,
-    description: "This your first repo!",
-    fork: false,
-    trees_url: `${host}/repos/${owner}/${repo}/git/trees{/sha}`,
-    archive_url: `${host}/repos/${owner}/${repo}/{archive_format}{/ref}`,
-  },
-});
+export function publicUser(user: GitHubUser, host: string) {
+  const url = user.url ?? `${host}/users/${user.login}`;
+  const created = user.created_at ?? "2025-01-01T00:00:00Z";
+  return {
+    login: user.login,
+    id: user.id,
+    node_id: String(user.id),
+    name: user.name ?? user.login,
+    email: user.email ?? null,
+    bio: user.bio,
+    avatar_url: user.avatar_url,
+    gravatar_id: "",
+    url,
+    html_url: `${host}/${user.login}`,
+    followers_url: `${url}/followers`,
+    following_url: `${url}/following{/other_user}`,
+    gists_url: `${url}/gists{/gist_id}`,
+    starred_url: `${url}/starred{/owner}{/repo}`,
+    subscriptions_url: `${url}/subscriptions`,
+    organizations_url: `${url}/orgs`,
+    repos_url: `${url}/repos`,
+    events_url: `${url}/events{/privacy}`,
+    received_events_url: `${url}/received_events`,
+    type: "User",
+    site_admin: false,
+    company: null,
+    location: null,
+    blog: null,
+    hireable: null,
+    followers: 0,
+    following: 0,
+    public_gists: 0,
+    public_repos: 0,
+    created_at: created,
+    updated_at: created,
+  };
+}

@@ -83,6 +83,28 @@ describe("foundation diagnostics", () => {
     );
   });
 
+  it("links to root routes and preserves empty segments in both discovery views", async ({
+    onTestFinished,
+  }) => {
+    const simulator = await createFoundationSimulationServer({
+      extendRouter(router) {
+        router.get(["/", "/items//details/"], (_req, res) => res.send("ok"));
+      },
+    })().listen(0);
+    onTestFinished(() => simulator.ensureClose());
+    const base = `http://127.0.0.1:${simulator.port}`;
+    const dashboard = await (await fetch(`${base}/_simulation`)).text();
+    const inventory = await (await fetch(`${base}/_simulation/info`)).json();
+    for (const path of ["/", "/items//details/"]) {
+      const detailUrl = `/_simulation/GET${path}`;
+      expect(dashboard).toContain(`href="${detailUrl}"`);
+      expect(inventory).toMatchObject({
+        routes: expect.arrayContaining([expect.objectContaining({ path, detailUrl })]),
+      });
+      expect(await (await fetch(base + detailUrl)).json()).toMatchObject({ path });
+    }
+  });
+
   it("retains only the most recent 5,000 request logs", async ({ onTestFinished }) => {
     const { port, simulationStore, ensureClose } = await createFoundationSimulationServer({
       port: 0,
@@ -237,6 +259,7 @@ describe("foundation diagnostics", () => {
     const simulator = await createFoundationSimulationServer({
       port: 0,
       proxyAndSave: `http://127.0.0.1:${address.port}`,
+      simulationInfoPage: "/control/info",
     })().listen(0);
     onTestFinished(() => simulator.ensureClose());
 
@@ -246,6 +269,8 @@ describe("foundation diagnostics", () => {
     );
 
     const httpOrigin = `http://127.0.0.1:${simulator.port}`;
+    const info = await fetch(`${httpOrigin}/control/info`);
+    expect(await info.json()).toMatchObject({ version: 1, routes: [] });
     const response = await fetch(`${httpOrigin}/_simulation/state`);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ type: "snapshot", state: {} });

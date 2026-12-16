@@ -68,15 +68,24 @@ export async function parseOpenApiSpec(
         | OpenAPIV3.OperationObject
         | undefined;
       if (!operation) continue;
+      if (source.openapi?.startsWith("3.0.") && operation.responses === undefined) {
+        console.warn(
+          `[OpenAPI] ${method.toUpperCase()} ${template} is missing responses required by OpenAPI 3.0`,
+        );
+      }
 
       const pathItemParams = Array.isArray(pathItemRecord.parameters)
         ? pathItemRecord.parameters
         : [];
       const opParams = operation.parameters ?? [];
-      const parameters = [...pathItemParams, ...opParams]
-        .map((p) => resolveObjectReference(p, resolveRef))
-        .filter((p): p is Record<string, any> => Boolean(p && !isRef(p)))
-        .map((p) => normalizeParameter(p));
+      const parameters = new Map<string, Record<string, any>>();
+      for (const entry of [...pathItemParams, ...opParams]) {
+        const parameter = resolveObjectReference(entry, resolveRef);
+        if (!parameter || typeof parameter !== "object" || isRef(parameter)) continue;
+        const normalized = normalizeParameter(parameter);
+        const name = normalized.in === "header" ? normalized.name?.toLowerCase() : normalized.name;
+        parameters.set(`${normalized.in}:${name}`, normalized);
+      }
 
       let requestBody: Record<string, any> | undefined;
       const resolvedRequestBody = resolveObjectReference(operation.requestBody, resolveRef);
@@ -89,7 +98,7 @@ export async function parseOpenApiSpec(
         operationId: operation.operationId,
         method,
         path: fullPath,
-        parameters,
+        parameters: [...parameters.values()],
         requestBody,
         responses: Object.fromEntries(
           Object.entries(operation.responses ?? {}).map(([status, response]) => [
@@ -140,8 +149,9 @@ export function openApiPathToExpressPath(
     }
     usedNames.add(expressName);
     if (parameterAliases) parameterAliases[expressName] = name;
-    output += `:${expressName}`;
     previousIndex = index + match[0].length;
+    const hasNameSuffix = /^[$_\p{ID_Continue}]/u.test(path.slice(previousIndex));
+    output += hasNameSuffix ? `:"${expressName}"` : `:${expressName}`;
   }
   return output + escapeExpressSyntax(path.slice(previousIndex));
 }
@@ -227,9 +237,20 @@ function decodeFragment(fragment: string): string {
   }
 }
 
-function resolveObjectReference(value: unknown, resolveRef: (ref: string) => unknown): unknown {
-  if (!isRef(value)) return value;
-  return resolveRef(value.$ref) ?? value;
+export function resolveObjectReference(
+  value: unknown,
+  resolveRef?: (ref: string) => unknown,
+): unknown {
+  if (!resolveRef || !isRef(value)) return value;
+  const seen = new Set<string>();
+  while (isRef(value)) {
+    if (seen.has(value.$ref)) return value;
+    seen.add(value.$ref);
+    const target = resolveRef(value.$ref);
+    if (target === undefined) return value;
+    value = target;
+  }
+  return value;
 }
 
 function normalizeParameter(param: Record<string, any>): Record<string, any> {

@@ -1,7 +1,24 @@
-import type { z } from "zod";
+import { z } from "zod";
 
 type ZodTypeAny = z.ZodType;
 type ConvertSchema = (schema: unknown) => ZodTypeAny;
+
+// Passing a coerced value through an intersection can throw on merge. Early
+// Zod 4 pipes can also drop earlier issues when the next schema is a union.
+export function parseInSequence(schemas: ZodTypeAny[]): ZodTypeAny {
+  if (schemas.length === 1) return schemas[0]!;
+  return z.any().transform((value, ctx) => {
+    for (const schema of schemas) {
+      const result = schema.safeParse(value);
+      if (!result.success) {
+        addIssues(result, ctx);
+        return z.NEVER;
+      }
+      value = result.data;
+    }
+    return value;
+  });
+}
 
 export function applyLogicalKeywords(
   schema: Record<string, any>,
@@ -28,7 +45,8 @@ export function applyLogicalKeywords(
     ([property, dependentSchema]) => [property, convert(dependentSchema)] as const,
   );
 
-  return base.superRefine((value, ctx) => {
+  // Branch selection and property presence depend on the submitted input.
+  const assertions = z.any().superRefine((value, ctx) => {
     if (notSchema?.safeParse(value).success) {
       ctx.addIssue({ code: "custom", message: "Value must not match the excluded schema" });
     }
@@ -43,9 +61,9 @@ export function applyLogicalKeywords(
 
     if (schema.dependentRequired) {
       for (const [property, requiredNames] of Object.entries(schema.dependentRequired)) {
-        if (!(property in record) || !Array.isArray(requiredNames)) continue;
+        if (!Object.hasOwn(record, property) || !Array.isArray(requiredNames)) continue;
         for (const requiredName of requiredNames) {
-          if (requiredName in record) continue;
+          if (Object.hasOwn(record, requiredName)) continue;
           ctx.addIssue({
             code: "custom",
             path: [requiredName as string],
@@ -56,7 +74,7 @@ export function applyLogicalKeywords(
     }
 
     for (const [property, dependentSchema] of dependentSchemas) {
-      if (property in record) addIssues(dependentSchema.safeParse(value), ctx);
+      if (Object.hasOwn(record, property)) addIssues(dependentSchema.safeParse(value), ctx);
     }
 
     if (propertyNames) {
@@ -66,6 +84,7 @@ export function applyLogicalKeywords(
       }
     }
   });
+  return parseInSequence([assertions, base]);
 }
 
 function addIssues(

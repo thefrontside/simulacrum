@@ -22,6 +22,20 @@ describe.sequential("GET repo endpoints", () => {
     await server.ensureClose();
   });
 
+  it("lists full installation records for the app", async () => {
+    const response = await fetch(`${url}/app/installations`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject([{ account: { login: "lovely-org" }, app_id: 1 }]);
+  });
+
+  it("explains an absent authenticated user", async () => {
+    const response = await fetch(`${url}/user`);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({
+      message: expect.stringContaining("user fixture"),
+    });
+  });
+
   describe("/installation/repositories", () => {
     it("validates with 200 response", async () => {
       let request = await fetch(`${url}/installation/repositories`);

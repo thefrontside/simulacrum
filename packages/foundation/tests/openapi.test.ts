@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, expectTypeOf, test, vi } from "vitest";
 import { z } from "zod";
 import { appendFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
@@ -17,6 +17,7 @@ import type {
   SimulationHandlers,
 } from "../src/index.ts";
 import { createFoundationSimulationServer } from "../src/index.ts";
+import type { OpenApiSchemaType, OpenApiResponseFor } from "../src/openapi/index.ts";
 import type { Operation } from "../src/openapi/parser.ts";
 
 type RouteInventory = { routes: { path: string; detailUrl: string }[] };
@@ -113,6 +114,11 @@ const inheritedOptionalDocument = {
       ],
       post: {
         operationId: "create-item",
+        parameters: [
+          { name: "limit", in: "query", schema: { type: "integer" } },
+          { name: "X-Enabled", in: "header", required: true, schema: { type: "boolean" } },
+          { name: "theme", in: "cookie", schema: { type: "string" } },
+        ],
         requestBody: {
           content: {
             "application/json": {
@@ -133,6 +139,9 @@ const inheritedOptionalDocument = {
 const inheritedOptionalHandlers: OpenApiHandlersFor<typeof inheritedOptionalDocument> = {
   "create-item": (parsed) => {
     const org: number = parsed.params.org;
+    expectTypeOf(parsed.query.limit).toEqualTypeOf<number | undefined>();
+    expectTypeOf(parsed.headers["x-enabled"]).toEqualTypeOf<boolean>();
+    expectTypeOf(parsed.cookies.theme).toEqualTypeOf<string | undefined>();
     const body: { name: string } | undefined = parsed.body;
     // @ts-expect-error Optional request bodies may be absent.
     const requiredName: string = parsed.body.name;
@@ -227,6 +236,37 @@ describe("OpenAPI request and schema support", () => {
         generated.mock,
       ).success,
     ).toBe(true);
+
+    const sample = (schema: unknown) => mockResponseForOperation(operation(schema), document).mock;
+    expect(sample({ type: "array", minItems: 3 })).toHaveLength(3);
+    expect(sample({ type: "array", contains: { const: "tag" }, minContains: 2 })).toEqual([
+      "tag",
+      "tag",
+    ]);
+    expect(
+      sample({ type: "array", prefixItems: [{ const: 1 }, { const: 2 }], maxItems: 1 }),
+    ).toEqual([1]);
+    expect(sample({ type: "integer", exclusiveMinimum: -2.5, exclusiveMaximum: -1.5 })).toEqual(-2);
+    expect(sample({ type: "integer", maximum: -5 })).toBeLessThanOrEqual(-5);
+    expect(
+      sample({
+        type: "object",
+        required: ["count", "secret"],
+        properties: { secret: { type: "string", writeOnly: true } },
+        minProperties: 3,
+        additionalProperties: { const: 7 },
+      }),
+    ).toEqual({ count: 7, property1: 7, property2: 7 });
+    expect(
+      sample({
+        type: "object",
+        required: ["count"],
+        allOf: [
+          { properties: { count: { type: "integer", minimum: 500 } } },
+          { properties: { count: { maximum: 500 } } },
+        ],
+      }),
+    ).toEqual({ count: 500 });
 
     expect(() => mockResponseForOperation(operation(false), document)).toThrow(
       /Unable to generate a valid mock/,
@@ -564,6 +604,20 @@ describe("OpenAPI request and schema support", () => {
     expect((mock as any).id).toBeGreaterThanOrEqual(10);
   });
 
+  test("only warns about missing responses for OpenAPI 3.0 operations", async () => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const paths = { "/items": { get: { operationId: "list" } } };
+      await parseOpenApiSpec({ openapi: "3.1.0", paths });
+      await parseOpenApiSpec({ openapi: "3.0.3", paths });
+      expect(warning).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("GET /items is missing responses"),
+      );
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
   test("parses OAS 3.1 documents and coerces parameter values", async () => {
     const document = {
       openapi: "3.1.0",
@@ -606,6 +660,277 @@ describe("OpenAPI request and schema support", () => {
       expect(result.data.headers["x-mode"]).toBe("simulation");
       expect(result.data.cookies.session).toBe("abc");
     }
+  });
+
+  test("preserves coerced values through composition and checks constraints on the parsed value", () => {
+    const parse = (schema: unknown, input: unknown) =>
+      openApiSchemaToZod(schema, {
+        coerce: true,
+        resolveRef: () => ({ type: "integer" }),
+      }).safeParse(input);
+    for (const schema of [
+      { anyOf: [{ type: "integer" }, { type: "boolean" }] },
+      { oneOf: [{ type: "integer" }, { type: "boolean" }] },
+      { allOf: [{ type: "integer" }, { minimum: 2 }] },
+      { $ref: "#/components/schemas/Number", minimum: 2 },
+      { type: "integer", const: 2 },
+    ])
+      expect(parse(schema, "2")).toEqual({ success: true, data: 2 });
+    expect(parse({ anyOf: [{ type: "integer" }, { type: "boolean" }] }, "1")).toEqual({
+      success: true,
+      data: 1,
+    });
+    expect(parse({ oneOf: [{ type: "integer" }, { type: "boolean" }] }, "1").success).toBe(false);
+    expect(parse({ $ref: "#/components/schemas/Number", minimum: 2 }, "1").success).toBe(false);
+    expect(parse({ type: "integer", default: "bad" }, undefined).success).toBe(false);
+    expect(parse({ anyOf: [{ type: "integer" }], minimum: 2 }, "1").success).toBe(false);
+    expect(parse({ oneOf: [{ type: "integer" }, { type: "boolean" }] }, "oops")).toMatchObject({
+      success: false,
+      error: {
+        issues: [{ code: "invalid_union", errors: [[expect.anything()], [expect.anything()]] }],
+      },
+    });
+  });
+
+  test("checks object conditions before defaults and applies patterns to declared keys", () => {
+    const validator = openApiSchemaToZod(
+      {
+        type: "object",
+        properties: { name: { type: "string" }, active: { type: "boolean", default: true } },
+        patternProperties: { "^name$": { minLength: 3 } },
+        if: { required: ["active"] },
+        ["th" + "en"]: { required: ["name"] },
+        dependentRequired: { active: ["name"] },
+      },
+      { mode: "request" },
+    );
+    expect(validator.safeParse({})).toEqual({ success: true, data: { active: true } });
+    expect(validator.safeParse({ active: true }).success).toBe(false);
+    expect(validator.safeParse({ name: "x" })).toMatchObject({
+      success: false,
+      error: { issues: [{ path: ["name"] }] },
+    });
+    expect(validator.safeParse({ name: "Ada" }).success).toBe(true);
+  });
+
+  test("compares structured literals and enforces bounds alongside nullable types", () => {
+    const value = { a: [1, 2], b: true };
+    for (const schema of [{ const: value }, { enum: [value] }]) {
+      const validator = openApiSchemaToZod(schema);
+      expect(validator.safeParse({ b: true, a: [1, 2] }).success).toBe(true);
+      expect(validator.safeParse({ b: true, a: [2, 1] }).success).toBe(false);
+    }
+    expect(
+      openApiSchemaToZod({ type: "string", nullable: true, enum: ["yes"] }).safeParse(null).success,
+    ).toBe(false);
+    const bounded = openApiSchemaToZod({
+      type: "number",
+      minimum: 3,
+      exclusiveMinimum: 1,
+      maximum: 5,
+      exclusiveMaximum: 7,
+    });
+    expect([2, 3, 5, 6].map((n) => bounded.safeParse(n).success)).toEqual([
+      false,
+      true,
+      true,
+      false,
+    ]);
+    const int64 = openApiSchemaToZod({ type: "integer", format: "int64" });
+    expect(int64.safeParse(2 ** 54).success).toBe(true);
+    expect(int64.safeParse(2 ** 63).success).toBe(false);
+  });
+
+  test("resolves chained objects, overrides inherited parameters and decodes wire styles", async () => {
+    const numbers = { type: "array", items: { type: "integer" } };
+    const document = {
+      components: {
+        parameters: {
+          Alias: { $ref: "#/components/parameters/Ids" },
+          Ids: {
+            name: "ids",
+            in: "query",
+            explode: false,
+            schema: { $ref: "#/components/schemas/Numbers" },
+          },
+        },
+        schemas: { Numbers: numbers },
+        responses: { Alias: { $ref: "#/components/responses/Ok" }, Ok: { description: "ok" } },
+      },
+      paths: {
+        "/example/{x}/{y}": {
+          parameters: [
+            { name: "ids", in: "query", schema: { type: "object", additionalProperties: true } },
+          ],
+          get: {
+            parameters: [
+              { $ref: "#/components/parameters/Alias" },
+              { name: "x", in: "path", style: "label", explode: true, schema: numbers },
+              { name: "y", in: "path", style: "matrix", explode: true, schema: numbers },
+              {
+                name: "X-Data",
+                in: "header",
+                explode: true,
+                schema: { type: "object", properties: { count: { type: "integer" } } },
+              },
+            ],
+            responses: { 200: { $ref: "#/components/responses/Alias" } },
+          },
+        },
+      },
+    };
+    const { routes } = await parseOpenApiSpec(document);
+    const operation = routes.get("get:/example/:x/:y")!.operation;
+    expect(operation.parameters).toHaveLength(4);
+    expect(operation.responses[200]).toEqual({ description: "ok" });
+    const validators = buildRequestValidators(operation)!;
+    const input = {
+      query: { ids: "1,2" },
+      params: { x: ".1.2", y: ";y=3;y=4" },
+      headers: { "x-data": "count=2,token=a=b" },
+      cookies: {},
+      body: undefined,
+      contentType: undefined,
+    };
+    expect(validators.safeParse(input)).toMatchObject({
+      success: true,
+      data: {
+        query: { ids: [1, 2] },
+        params: { x: [1, 2], y: [3, 4] },
+        headers: { "x-data": { count: 2, token: "a=b" } },
+      },
+    });
+    expect(validators.safeParse({ ...input, query: { extra: "1" } }).success).toBe(false);
+  });
+
+  test("collects extra query parameters into the free-form object", () => {
+    const validators = buildRequestValidators({
+      method: "get",
+      operationId: "filter",
+      path: "/",
+      responses: {},
+      parameters: [
+        { name: "limit", in: "query", schema: { type: "integer" } },
+        {
+          name: "filters",
+          in: "query",
+          required: true,
+          schema: { type: "object", additionalProperties: { type: "integer" } },
+        },
+      ],
+    })!;
+    const input = {
+      query: { limit: "10", count: "3" },
+      params: {},
+      headers: {},
+      cookies: {},
+      body: undefined,
+      contentType: undefined,
+    };
+    expect(validators.safeParse(input)).toMatchObject({
+      success: true,
+      data: { query: { limit: 10, filters: { count: 3 } } },
+    });
+  });
+
+  test("selects the most specific media range and only coerces non-JSON bodies", () => {
+    const validators = buildRequestValidators({
+      method: "post",
+      operationId: "media",
+      path: "/",
+      parameters: [],
+      responses: {},
+      requestBody: {
+        required: true,
+        content: {
+          "*/*": { schema: { type: "integer" } },
+          "application/*": { schema: { type: "boolean" } },
+          "application/json": { schema: { type: "string" } },
+        },
+      },
+    })!;
+    const parse = (contentType: string, body: unknown) =>
+      validators.safeParse({ params: {}, query: {}, headers: {}, cookies: {}, body, contentType });
+    expect(parse("text/plain", "12")).toMatchObject({ success: true, data: { body: 12 } });
+    expect(parse("application/problem+json; charset=utf-8", "true").success).toBe(false);
+    expect(parse("application/problem+json", true).success).toBe(true);
+    expect(parse("application/json", "true")).toMatchObject({
+      success: true,
+      data: { body: "true" },
+    });
+  });
+
+  test("preserves bytes and repeated fields in multipart bodies", () => {
+    const validators = buildRequestValidators({
+      method: "post",
+      operationId: "upload",
+      path: "/",
+      parameters: [],
+      responses: {},
+      requestBody: {
+        required: true,
+        content: {
+          "multipart/form-data": {
+            schema: {
+              type: "object",
+              properties: {
+                files: { type: "array", items: { type: "string", format: "binary" } },
+                counts: { type: "array", items: { type: "integer" } },
+              },
+            },
+          },
+        },
+      },
+    })!;
+    const body = Buffer.concat([
+      Buffer.from(
+        '--part\r\nContent-Disposition: form-data; name="files"; filename="file.bin"\r\nContent-Type: application/octet-stream\r\n\r\n',
+      ),
+      Buffer.from([0, 255]),
+      Buffer.from(
+        '\r\n--part\r\nContent-Disposition: form-data; name="counts"\r\n\r\n1\r\n--part\r\nContent-Disposition: form-data; name="counts"\r\n\r\n2\r\n--part--\r\n',
+      ),
+    ]);
+    expect(
+      validators.safeParse({
+        params: {},
+        query: {},
+        cookies: {},
+        headers: {},
+        body,
+        contentType: "multipart/form-data; boundary=part",
+      }),
+    ).toMatchObject({
+      success: true,
+      data: {
+        body: {
+          counts: [1, 2],
+          files: [
+            {
+              filename: "file.bin",
+              contentType: "application/octet-stream",
+              data: Buffer.from([0, 255]),
+            },
+          ],
+        },
+      },
+    });
+  });
+
+  test("infers tuple positions and response status classes", () => {
+    type Tuple = OpenApiSchemaType<{
+      type: "array";
+      prefixItems: [{ type: "integer" }, { type: "string" }];
+      minItems: 1;
+      items: false;
+    }>;
+    expectTypeOf<Tuple>().toEqualTypeOf<[number] | [number, string]>();
+    type Range = OpenApiResponseFor<
+      { paths: { "/": { get: { operationId: "get"; responses: { "2XX": {} } } } } },
+      "get"
+    >;
+    expectTypeOf<201>().toMatchTypeOf<Range["status"]>();
+    expectTypeOf<404>().not.toMatchTypeOf<Range["status"]>();
   });
 
   test("validates form-encoded request bodies", () => {
@@ -829,7 +1154,7 @@ describe("OpenAPI request and schema support", () => {
     expect(allOfWithRequired.safeParse({ active: true }).success).toBe(false);
     expect(allOfWithRequired.safeParse({ name: "item", active: true }).success).toBe(true);
 
-    const boundedEnum = openApiSchemaToZod({ type: "string", enum: ["abc", "def"], minLength: 3 });
+    const boundedEnum = openApiSchemaToZod({ type: "string", enum: ["a", "abc"], minLength: 3 });
     expect(boundedEnum.safeParse("a").success).toBe(false);
     expect(boundedEnum.safeParse("abc").success).toBe(true);
   });
@@ -1155,6 +1480,48 @@ describe("OpenAPI request and schema support", () => {
     if (result?.success) expect(result.data.params.id).toBe(42);
   });
 
+  test("always validates OpenAPI requests and handler responses", async ({ onTestFinished }) => {
+    const server = await createFoundationSimulationServer({
+      openapi: [
+        {
+          // @ts-expect-error Older JavaScript configurations cannot disable validation.
+          additionalOptions: { validate: false },
+          document: {
+            openapi: "3.1.0",
+            info: { title: "Validation", version: "1" },
+            paths: {
+              "/items/{id}": {
+                get: {
+                  operationId: "getItem",
+                  parameters: [
+                    { in: "path", name: "id", required: true, schema: { type: "integer" } },
+                  ],
+                  responses: {
+                    200: {
+                      description: "Item id",
+                      content: { "application/json": { schema: { type: "integer" } } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          handlers: () => ({
+            getItem: ({ params }) => ({
+              status: 200,
+              json: params.id === 0 ? "invalid" : params.id,
+            }),
+          }),
+        },
+      ],
+    })().listen(0);
+    onTestFinished(() => server.ensureClose());
+    const url = `http://localhost:${server.port}/items`;
+    expect(await (await fetch(`${url}/42`)).json()).toBe(42);
+    expect((await fetch(`${url}/invalid`)).status).toBe(400);
+    expect((await fetch(`${url}/0`)).status).toBe(502);
+  });
+
   test("routes an OAS 3.1 request through all parsed locations", async () => {
     const server = createFoundationSimulationServer({
       port: 0,
@@ -1434,6 +1801,11 @@ describe("OpenAPI request and schema support", () => {
       ],
     })().listen(0);
     try {
+      const detail = await fetch(`http://localhost:${server.port}/_simulation/GET/skip`);
+      expect(await detail.json()).toMatchObject({
+        operationId: "skip",
+        contract: { documentUrl: "/_simulation/specs/openapi-1" },
+      });
       const fallback = await fetch(`http://localhost:${server.port}/skip//`);
       expect(fallback.status).toBe(200);
       expect(await fallback.json()).toEqual({ second: true });
@@ -1456,7 +1828,7 @@ describe("OpenAPI request and schema support", () => {
             openapi: "3.1.0",
             info: { title: "Parameter API", version: "1" },
             paths: {
-              "/ids/{user-id}+active": {
+              "/ids/{user-id}suffix+active": {
                 get: {
                   operationId: "getUser",
                   parameters: [
@@ -1475,7 +1847,7 @@ describe("OpenAPI request and schema support", () => {
     })();
     const listening = await server.listen(0);
     try {
-      const response = await fetch(`http://localhost:${listening.port}/ids/alice+active`);
+      const response = await fetch(`http://localhost:${listening.port}/ids/alicesuffix+active`);
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ id: "alice" });
     } finally {
@@ -1625,7 +1997,7 @@ describe("OpenAPI request and schema support", () => {
     }
   });
 
-  test("exposes declared Zod I/O schemas for non-OpenAPI routes", async () => {
+  test("serves the first registered route and exposes its declared Zod contract", async () => {
     const server = createFoundationSimulationServer({
       port: 0,
       extendRouter(router) {
@@ -1643,19 +2015,43 @@ describe("OpenAPI request and schema support", () => {
           },
         },
       },
+      openapi: [
+        {
+          document: {
+            openapi: "3.1.0",
+            info: { title: "Shadowed API", version: "1" },
+            paths: {
+              "/plain": {
+                get: {
+                  operationId: "shadowed",
+                  responses: { 202: { description: "Accepted" } },
+                },
+              },
+            },
+          },
+          handlers: () => ({ shadowed: () => ({ status: 202, json: {} }) }),
+        },
+      ],
     })();
 
     const listening = await server.listen(0);
     const baseUrl = `http://localhost:${listening.port}`;
     try {
+      const response = await fetch(`${baseUrl}/plain`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ message: "hello" });
+
       const info = (await (await fetch(`${baseUrl}/_simulation/info`)).json()) as RouteInventory;
-      const route = info.routes.find((entry) => entry.path === "/plain");
-      if (!route) throw new Error("Expected the plain route in the route inventory");
+      const routes = info.routes.filter((entry) => entry.path === "/plain");
+      expect(routes).toHaveLength(1);
+      const route = routes[0]!;
       expect(route).toMatchObject({
         method: "GET",
         detailUrl: "/_simulation/GET/plain",
         behavior: "handler-backed",
+        responseStatuses: [200],
       });
+      expect(route).not.toHaveProperty("operationId");
 
       const detail = (await (await fetch(`${baseUrl}${route.detailUrl}`)).json()) as {
         contract: unknown;
@@ -1883,7 +2279,9 @@ describe("OpenAPI request and schema support", () => {
           } as any,
           handlers: () => ({
             endResponse: (_parsed, _request, response) => {
-              response.type("application/json").end(JSON.stringify({ ok: true }));
+              response
+                .type("application/json")
+                .end(Buffer.from(JSON.stringify({ ok: true })).toString("hex"), "hex");
             },
             textResponse: (_parsed, _request, response) => {
               response.send("plain text");
@@ -1995,11 +2393,16 @@ describe("OpenAPI request and schema support", () => {
       expect(generated).toContain("#/components/schemas/Pet");
 
       await appendFile(outputPath, "\n// preserve this marker when the document is unchanged\n");
-      await generateOpenApiTypes(typedOpenApiDocument, {
+      await server.generateTypes({
         outputPath,
         skipIfUnchanged: true,
       });
       expect(await readFile(outputPath, "utf8")).toContain("preserve this marker");
+      await server.generateTypes({ outputPath, exportName: "renamed", skipIfUnchanged: true });
+      expect(await readFile(outputPath, "utf8")).toContain("export const renamed =");
+      await expect(
+        generateOpenApiTypes(typedOpenApiDocument, { outputPath, exportName: "class" }),
+      ).rejects.toThrow("Invalid generated OpenAPI export name");
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

@@ -7,10 +7,10 @@ const responseSubmit = (routeId: string, response: number) => /* HTML */ `<form
   <input type="submit" name="${routeId}" value="${response}" />
 </form>`;
 const routeToId = (route: SimulationRoute) => `${route.method}:${route.url}`;
-const routeDetailUrl = (base: string, route: SimulationRoute) => {
-  const suffix = route.url.split("/").filter(Boolean).map(encodeURIComponent).join("/");
-  return `${base.replace(/\/$/, "")}/${route.method.toUpperCase()}${suffix ? `/${suffix}` : ""}`;
-};
+export function routeDetailUrl(base: string, method: string, routePath: string): string {
+  const suffix = routePath.replace(/^\//, "").split("/").map(encodeURIComponent).join("/");
+  return `${base.replace(/\/$/, "")}/${method.toUpperCase()}/${suffix}`;
+}
 
 export const generateRoutesHTML = (
   routes: SimulationRoute[],
@@ -86,7 +86,7 @@ export const generateRoutesHTML = (
                     route.url
                   }>${route.url}</a><span>code ${route.defaultCode}</span><span>${
                     route.calls
-                  } calls</span><a href="${routeDetailUrl(routeDetailsPage, route)}">Inspect</a><div class="route-actions">${route.responses
+                  } calls</span><a href="${routeDetailUrl(routeDetailsPage, route.method, route.url)}">Inspect</a><div class="route-actions">${route.responses
                     .map((response) => responseSubmit(routeToId(route), response))
                     .join("")}</div>`,
               )

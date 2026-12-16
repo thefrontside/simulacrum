@@ -284,6 +284,16 @@ function generateUnion(
   return validator.safeParse(null).success ? null : lastCandidate;
 }
 
+function isWriteOnly(schema: unknown, context: SamplingContext, seen = new Set<object>()): boolean {
+  for (const current of referencedSchemas(schema, context.resolveRef, context.baseUri)) {
+    if (seen.has(current)) continue;
+    seen.add(current);
+    if (current.writeOnly === true) return true;
+    if (current.allOf?.some((branch: unknown) => isWriteOnly(branch, context, seen))) return true;
+  }
+  return false;
+}
+
 function generateObject(schema: any, context: SamplingContext): Record<string, unknown> {
   const { faker } = context;
   const properties =
@@ -296,6 +306,7 @@ function generateObject(schema: any, context: SamplingContext): Record<string, u
   const result: Record<string, unknown> = {};
 
   for (const [name, propertySchema] of properties) {
+    if (isWriteOnly(propertySchema, context)) continue;
     if (
       !required.has(name) &&
       schema.minProperties === undefined &&
@@ -307,17 +318,34 @@ function generateObject(schema: any, context: SamplingContext): Record<string, u
     result[name] = value === skipSample ? {} : value;
   }
 
+  const additional = schema.additionalProperties;
   for (const name of required) {
-    if (!(name in result) && !(name in (schema.properties ?? {})))
-      result[name] = faker.lorem.word();
+    if (Object.hasOwn(schema.properties ?? {}, name)) continue;
+    result[name] =
+      additional === undefined
+        ? faker.lorem.word()
+        : generate(additional, { ...context, propertyName: name });
   }
 
-  if (schema.additionalProperties && typeof schema.additionalProperties === "object") {
-    const key = schema.additionalProperties["x-additionalPropertiesName"] || "property";
-    result[`${key}1`] = generate(schema.additionalProperties, {
-      ...context,
-      propertyName: `${key}1`,
-    });
+  if (additional !== false) {
+    const key = additional?.["x-additionalPropertiesName"] || "property";
+    const count = Object.keys(result).length;
+    const target = Math.max(
+      schema.minProperties ?? 0,
+      count + Number(typeof additional === "object"),
+    );
+    if (target - count > 1000)
+      throw new Error(`Cannot generate ${target - count} additional properties (limit is 1000)`);
+    let index = 1;
+    for (let size = count; size < target; size++) {
+      while (
+        Object.hasOwn(result, `${key}${index}`) ||
+        Object.hasOwn(schema.properties ?? {}, `${key}${index}`)
+      )
+        index++;
+      const name = `${key}${index++}`;
+      result[name] = generate(additional ?? true, { ...context, propertyName: name });
+    }
   }
 
   if (
@@ -338,7 +366,9 @@ function generateArray(schema: any, context: SamplingContext): unknown[] {
   const maxItems = Number.isInteger(schema.maxItems)
     ? Math.max(0, schema.maxItems)
     : Number.POSITIVE_INFINITY;
-  const length = Math.max(prefixItems.length, minItems, minItems === 0 && maxItems > 0 ? 1 : 0);
+  const minContains = schema.contains === undefined ? 0 : (schema.minContains ?? 1);
+  const preferred = Math.min(maxItems, Math.max(prefixItems.length, 1));
+  const length = Math.max(minItems, minContains, preferred);
   if (length > 1000) {
     throw new Error(`Cannot generate an array with ${length} items (limit is 1000)`);
   }
@@ -349,10 +379,25 @@ function generateArray(schema: any, context: SamplingContext): unknown[] {
   }
   const result: unknown[] = [];
 
-  for (let index = 0; index < length; index += 1) {
-    const itemSchema = prefixItems[index] ?? schema.items ?? schema.contains;
-    if (itemSchema === undefined || itemSchema === false) break;
-    const value = generate(itemSchema, context);
+  const contains = minContains > 0 ? context.convert(schema.contains, context.baseUri) : undefined;
+  let matches = 0;
+  for (let index = 0; index < length || matches < minContains; index += 1) {
+    if (index >= maxItems || index >= 1000) break;
+    const itemSchema = prefixItems[index] ?? schema.items ?? true;
+    if (itemSchema === false) break;
+    let value = generate(itemSchema, context);
+    if (contains && matches < minContains) {
+      let matched = contains.safeParse(value).success;
+      if (!matched) {
+        const candidate = generate(mergeSchemas(itemSchema, schema.contains), context);
+        if (context.convert(itemSchema, context.baseUri).safeParse(candidate).success) {
+          value = candidate;
+          matched = contains.safeParse(candidate).success;
+        }
+      }
+      if (matched) matches++;
+      else if (index >= prefixItems.length) break;
+    }
     if (value !== skipSample) result.push(value);
   }
   return result;
@@ -490,11 +535,19 @@ function propertyString(name: string, { faker, personNames }: SamplingContext): 
 function generateNumber(faker: Faker, schema: any, integer: boolean): number {
   let min = typeof schema.minimum === "number" ? schema.minimum : Number.NEGATIVE_INFINITY;
   let max = typeof schema.maximum === "number" ? schema.maximum : Number.POSITIVE_INFINITY;
-  if (typeof schema.exclusiveMinimum === "number") {
-    min = Math.max(min, schema.exclusiveMinimum + (integer ? 1 : Number.EPSILON));
+  const lower = schema.exclusiveMinimum === true ? schema.minimum : schema.exclusiveMinimum;
+  const upper = schema.exclusiveMaximum === true ? schema.maximum : schema.exclusiveMaximum;
+  if (typeof lower === "number") {
+    min = Math.max(
+      min,
+      integer ? Math.floor(lower) + 1 : lower + Math.max(1, Math.abs(lower)) * Number.EPSILON,
+    );
   }
-  if (typeof schema.exclusiveMaximum === "number") {
-    max = Math.min(max, schema.exclusiveMaximum - (integer ? 1 : Number.EPSILON));
+  if (typeof upper === "number") {
+    max = Math.min(
+      max,
+      integer ? Math.ceil(upper) - 1 : upper - Math.max(1, Math.abs(upper)) * Number.EPSILON,
+    );
   }
   if (schema.format === "int32") {
     min = Math.max(min, -2147483648);
@@ -505,9 +558,9 @@ function generateNumber(faker: Faker, schema: any, integer: boolean): number {
     min = Math.ceil(min);
     max = Math.floor(max);
   }
-  if (!Number.isFinite(min)) min = integer ? 0 : -100;
-  if (!Number.isFinite(max)) max = integer ? Math.max(min, 100) : Math.max(min, 100);
-  if (max < min) return min;
+  if (!Number.isFinite(min)) min = Math.min(max < 0 ? max - 100 : 0, integer ? 0 : -100);
+  if (!Number.isFinite(max)) max = Math.max(min + 100, 100);
+  if (max <= min) return min;
 
   const multipleOf = Number(schema.multipleOf);
   if (multipleOf > 0 && Number.isFinite(multipleOf)) {
@@ -523,7 +576,7 @@ function generateNumber(faker: Faker, schema: any, integer: boolean): number {
 
   return integer
     ? faker.number.int({ min: Math.ceil(min), max: Math.floor(max) })
-    : faker.number.float({ min, max, fractionDigits: 2 });
+    : faker.number.float({ min, max });
 }
 
 function inferType(schema: any): string {
@@ -575,6 +628,11 @@ function mergeSchemas(left: any, right: any): Record<string, any> {
   };
   if (left?.properties || right?.properties) {
     merged.properties = { ...left?.properties, ...right?.properties };
+    for (const [name, property] of Object.entries(right?.properties ?? {})) {
+      if (Object.hasOwn(left?.properties ?? {}, name)) {
+        merged.properties[name] = mergeSchemas(left.properties[name], property);
+      }
+    }
   }
   if (left?.required || right?.required) {
     merged.required = [...new Set([...(left?.required ?? []), ...(right?.required ?? [])])];

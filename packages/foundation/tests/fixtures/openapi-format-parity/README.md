@@ -1,10 +1,13 @@
-# OpenAPI format parity fixtures
+# OpenAPI format fixtures
 
-These are upstream test vectors copied into the repository so the tests run offline:
+These 22 files come from the [JSON Schema Test Suite](https://github.com/json-schema-org/JSON-Schema-Test-Suite). We keep a local copy so the OpenAPI conformance tests can run offline. All files match [revision `89e83a7`](https://github.com/json-schema-org/JSON-Schema-Test-Suite/tree/89e83a74014617ffbe79a56d83d14d054cd11417/tests/draft2020-12).
 
-- `2020-12-*.json` comes from the JSON Schema Test Suite's Draft 2020-12 `optional/format` directory: <https://github.com/json-schema-org/JSON-Schema-Test-Suite/tree/main/tests/draft2020-12/optional/format>
-- `2020-12-format-annotation.json` comes from its Draft 2020-12 `format.json`: <https://github.com/json-schema-org/JSON-Schema-Test-Suite/blob/main/tests/draft2020-12/format.json>
+## Updating the fixtures
 
-The upstream MIT license is included in [LICENSE](./LICENSE). The optional format vectors use the JSON Schema Test Suite's expected results as the baseline for formats we assert. The test suite checks IDN email, IDN hostname, IRI, and IRI reference as annotations and tracks known differences for supported formats in [openapi-schema-conformance.test.ts](../../openapi-schema-conformance.test.ts).
+1. Choose a revision from the upstream [Draft 2020-12 tests](https://github.com/json-schema-org/JSON-Schema-Test-Suite/tree/legacy/tests/draft2020-12). Copy each `optional/format/<name>.json` to `2020-12-<name>.json` and copy `format.json` to `2020-12-format-annotation.json`. Preserve the upstream file contents.
+2. From the repository root, run `pnpm --filter @simulacrum/foundation-simulator exec vitest run tests/openapi-schema-conformance.test.ts`.
+3. Review any changed expectations in [the conformance tests](../../openapi-schema-conformance.test.ts). Update the fixture revision and license links to point to the new revision.
 
-The format annotation vectors run with format checks disabled to verify that they do not affect validation.
+The optional format tests compare supported formats with upstream expectations. The test file lists known differences by name. IDN email, IDN hostname, IRI, and IRI reference are treated as annotations. The annotation fixture runs with all format checks disabled.
+
+The fixtures are available under the [upstream MIT license](https://github.com/json-schema-org/JSON-Schema-Test-Suite/blob/89e83a74014617ffbe79a56d83d14d054cd11417/LICENSE).
