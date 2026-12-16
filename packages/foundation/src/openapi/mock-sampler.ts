@@ -1,6 +1,11 @@
 import { Faker, base, en } from "@faker-js/faker";
 import RandExp from "randexp";
-import { createOpenApiSchemaConverter, type SchemaOptions } from "./schema.ts";
+import {
+  allowsOpenApi30Keywords,
+  exclusiveBounds,
+  type createOpenApiSchemaConverter,
+  type SchemaOptions,
+} from "./schema.ts";
 
 const skipSample = Symbol("skip sample");
 const maxMockAttempts = 8;
@@ -15,9 +20,13 @@ export function createMockFaker(): Faker {
 export type PathParams = Readonly<Record<string, unknown>>;
 type PersonNames = { firstName?: string; lastName?: string };
 
-export type MockSchemaOptions = Pick<SchemaOptions, "formatValidators" | "strictSchemas">;
+export type MockSchemaOptions = Pick<
+  SchemaOptions,
+  "formatValidators" | "strictSchemas" | "version" | "baseUri"
+>;
 
 interface SamplingContext {
+  version: SchemaOptions["version"];
   faker: Faker;
   personNames: PersonNames;
   convert: ReturnType<typeof createOpenApiSchemaConverter>;
@@ -34,18 +43,16 @@ export function createSchemaSampler(
   faker: Faker,
   schema: unknown,
   resolveRef: SamplingContext["resolveRef"],
-  responseExamples: Iterable<unknown>,
+  convert: SamplingContext["convert"],
   options: MockSchemaOptions,
 ): (params: PathParams) => unknown {
-  const convert = createOpenApiSchemaConverter({ ...options, resolveRef, mode: "response" });
   const validator = convert(schema);
-  for (const example of responseExamples) {
-    if (validator.safeParse(example).success) return () => example;
-  }
 
   const context: SamplingContext = {
     faker,
     personNames: {},
+    version: options.version,
+    baseUri: options.baseUri,
     convert,
     hints: new WeakMap(),
     resolveRef,
@@ -190,7 +197,8 @@ function generate(schema: any, context: SamplingContext, checkHints = true): unk
     );
   }
 
-  if (schema.nullable === true) return generateUnion(schema, "nullable", context, scoped);
+  if (schema.nullable === true && allowsOpenApi30Keywords(context.version))
+    return generateUnion(schema, "nullable", context, scoped);
   if (schema.const !== undefined) return schema.const;
   if (Array.isArray(schema.enum) && schema.enum.length > 0) {
     const validator = context.convert(schema, context.baseUri);
@@ -223,9 +231,9 @@ function generate(schema: any, context: SamplingContext, checkHints = true): unk
     case "string":
       return generateString(schema, context);
     case "integer":
-      return generateNumber(faker, schema, true);
+      return generateNumber(context, schema, true);
     case "number":
-      return generateNumber(faker, schema, false);
+      return generateNumber(context, schema, false);
     case "boolean":
       return faker.datatype.boolean();
     case "null":
@@ -532,11 +540,14 @@ function propertyString(name: string, { faker, personNames }: SamplingContext): 
   return undefined;
 }
 
-function generateNumber(faker: Faker, schema: any, integer: boolean): number {
+function generateNumber(
+  { faker, version }: SamplingContext,
+  schema: any,
+  integer: boolean,
+): number {
   let min = typeof schema.minimum === "number" ? schema.minimum : Number.NEGATIVE_INFINITY;
   let max = typeof schema.maximum === "number" ? schema.maximum : Number.POSITIVE_INFINITY;
-  const lower = schema.exclusiveMinimum === true ? schema.minimum : schema.exclusiveMinimum;
-  const upper = schema.exclusiveMaximum === true ? schema.maximum : schema.exclusiveMaximum;
+  const { lower, upper } = exclusiveBounds(schema, version);
   if (typeof lower === "number") {
     min = Math.max(
       min,

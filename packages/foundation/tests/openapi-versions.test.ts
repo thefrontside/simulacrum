@@ -1,0 +1,362 @@
+import { expect, expectTypeOf, test, vi } from "vitest";
+import { METHODS } from "node:http";
+import {
+  createFoundationSimulationServer,
+  type Document,
+  type OpenApi32Document,
+  type OpenApiHandlersFor,
+  type OpenApiRequestForPath,
+  type OpenApiResponseForPath,
+} from "../src/index.ts";
+import { buildRequestValidators, parseOpenApiSpec } from "../src/openapi/index.ts";
+
+const info = { title: "Version tests", version: "1" };
+const integer = { type: "integer" } as const;
+const body = (schema: object) => ({ content: { "application/json": { schema } } });
+const versions = ["3.0.3", "3.1.0", "3.2.1"] as const;
+
+test("routes three OpenAPI versions with independent validation and mock defaults", async ({
+  onTestFinished,
+}) => {
+  const server = await createFoundationSimulationServer({
+    openapi: versions.map((openapi) => {
+      const legacy = openapi === "3.0.3";
+      const schema = legacy
+        ? { type: "integer", minimum: 1, exclusiveMinimum: true, nullable: true }
+        : { type: ["integer", "null"], exclusiveMinimum: 1 };
+      const document = {
+        openapi,
+        info,
+        paths: {
+          "/items/{id}": {
+            get: {
+              operationId: "getItem",
+              parameters: [{ in: "path", name: "id", required: true, schema: integer }],
+              responses: {
+                200: { description: "OK", content: { "application/json": { schema: integer } } },
+              },
+            },
+          },
+          "/validate": {
+            post: {
+              operationId: "validate",
+              requestBody: { required: true, ...body(schema) },
+              responses: { 200: { description: "OK", ...body(schema) } },
+            },
+          },
+          "/example": {
+            get: {
+              responses: {
+                200: {
+                  description: "OK",
+                  content: { "application/json": { schema: integer, example: 27 } },
+                },
+              },
+            },
+          },
+        },
+      } as const;
+      const handlers: OpenApiHandlersFor<typeof document> = {
+        getItem: ({ params }) => {
+          expectTypeOf(params.id).toEqualTypeOf<number>();
+          return { status: 200, json: params.id };
+        },
+        validate: ({ body }) => ({ status: 200, json: body }),
+      };
+      return { document: document as Document, apiRoot: "/v" + openapi, handlers: () => handlers };
+    }),
+  })().listen(0);
+  onTestFinished(() => server.ensureClose());
+  for (const version of versions) {
+    const url = `http://127.0.0.1:${server.port}/v${version}`;
+    expect(await (await fetch(url + "/items/42")).json()).toBe(42);
+    expect((await fetch(url + "/items/bad")).status).toBe(400);
+    expect(await (await fetch(url + "/example")).json()).toBe(27);
+    for (const [value, status] of [
+      [null, 200],
+      [1, 400],
+      [2, 200],
+    ]) {
+      const response = await fetch(url + "/validate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(value),
+      });
+      expect(response.status).toBe(status);
+    }
+  }
+});
+
+const jsonContent = { "application/json": { $ref: "#/components/mediaTypes/Search" } } as const;
+const document32 = {
+  openapi: "3.2.1",
+  $self: "https://example.test/api/openapi.json",
+  info,
+  tags: [
+    { name: "search", summary: "Find records", parent: "records", kind: "nav" },
+    { name: "records" },
+  ],
+  components: {
+    schemas: {
+      Search: { type: "object", required: ["limit"], properties: { limit: integer } },
+    },
+    examples: {
+      bad: { serializedValue: '{"limit":"bad"}' },
+      good: { serializedValue: '{ "limit": 4 }' },
+    },
+    mediaTypes: {
+      Search: {
+        schema: { $ref: "https://example.test/api/openapi.json#/components/schemas/Search" },
+        examples: {
+          broken: { serializedValue: "{" },
+          bad: { $ref: "#/components/examples/bad" },
+          good: { $ref: "#/components/examples/good" },
+        },
+      },
+    },
+  },
+  paths: {
+    "/search": {
+      query: {
+        operationId: "find",
+        summary: "Search",
+        tags: ["search"],
+        requestBody: { required: true, content: jsonContent },
+        responses: { 200: { content: jsonContent } },
+      },
+      additionalOperations: {
+        REPORT: {
+          operationId: "report",
+          parameters: [
+            { name: "filters", in: "querystring", required: true, content: jsonContent },
+          ],
+          responses: { 200: { content: jsonContent } },
+        },
+      },
+      get: { responses: { 200: { content: jsonContent } } },
+    },
+    "/data": {
+      get: {
+        responses: {
+          200: {
+            content: {
+              "application/json": {
+                schema: integer,
+                examples: { invalid: { dataValue: "wrong" }, valid: { dataValue: 8 } },
+              },
+            },
+          },
+        },
+      },
+    },
+    "/form": {
+      get: {
+        operationId: "form",
+        parameters: [
+          {
+            name: "filters",
+            in: "querystring",
+            required: true,
+            content: {
+              "application/x-www-form-urlencoded": {
+                schema: {
+                  type: "object",
+                  required: ["ids", "term"],
+                  properties: {
+                    ids: { type: "array", items: integer },
+                    term: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+        ],
+        responses: { 200: { content: { "application/json": { schema: { type: "object" } } } } },
+      },
+    },
+  },
+} as const satisfies OpenApi32Document;
+
+test("infers reusable media types, QUERY and additional operations by path and ID", () => {
+  type Api = typeof document32;
+  expectTypeOf<OpenApiRequestForPath<Api, "/search", "query">["body"]>().toEqualTypeOf<{
+    readonly limit: number;
+  }>();
+  expectTypeOf<OpenApiRequestForPath<Api, "/search", "REPORT">["query"]>().toEqualTypeOf<{
+    filters: { readonly limit: number };
+  }>();
+  expectTypeOf<OpenApiResponseForPath<Api, "/search", "REPORT">>().toEqualTypeOf<{
+    status: 200;
+    json: { readonly limit: number };
+  }>();
+  expectTypeOf<keyof OpenApiHandlersFor<Api>>().toEqualTypeOf<"find" | "report" | "form">();
+});
+
+test("dispatches 3.2 methods and exposes the operation, tags and original document", async ({
+  onTestFinished,
+}) => {
+  const handlers: OpenApiHandlersFor<typeof document32> = {
+    find: ({ body }) => ({ status: 200, json: body }),
+    report: ({ query }, _req, _res, _next, route) => {
+      expectTypeOf(route.method).not.toEqualTypeOf<string>();
+      expectTypeOf<"query" | "get" | "REPORT" | "propfind">().toExtend<typeof route.method>();
+      expectTypeOf<"geet" | "use" | "route">().not.toExtend<typeof route.method>();
+      expect(route.method).toBe("REPORT");
+      return { status: 200, json: query.filters };
+    },
+    form: ({ query }) => ({ status: 200, json: query.filters }),
+  };
+  const server = await createFoundationSimulationServer({
+    openapi: [{ document: document32, handlers: () => handlers }],
+  })().listen(0);
+  onTestFinished(() => server.ensureClose());
+  const base = `http://127.0.0.1:${server.port}`;
+  const request = (path: string, init?: RequestInit) => fetch(base + path, init);
+  const getJson = async (path: string) => (await request(path)).json();
+  if (METHODS.includes("QUERY")) {
+    const query = (limit: unknown) =>
+      request("/search", {
+        method: "QUERY",
+        body: JSON.stringify({ limit }),
+        headers: { "content-type": "application/json" },
+      });
+    expect(await (await query(12)).json()).toEqual({ limit: 12 });
+    expect((await query("12")).status).toBe(400);
+    expect(await getJson("/_simulation/QUERY/search")).toMatchObject({
+      contract: { operation: { tags: ["search"], summary: "Search" } },
+    });
+  }
+  const report = (raw: string) => request("/search?" + raw, { method: "REPORT" });
+  expect(await (await report(encodeURIComponent('{"limit":11}'))).json()).toEqual({ limit: 11 });
+  for (const raw of ["", "%ZZ", "bad", encodeURIComponent('{"limit":"11"}')]) {
+    expect((await report(raw)).status).toBe(400);
+  }
+  expect(await getJson("/form?term=a+%2B+b&ids=2&ids=4")).toEqual({ term: "a + b", ids: [2, 4] });
+  expect(await getJson("/form?term=one&ids=3")).toEqual({ term: "one", ids: [3] });
+  expect((await request("/form?term=one&ids=bad")).status).toBe(400);
+  expect(await (await request("/search")).text()).toBe('{ "limit": 4 }');
+  expect(await getJson("/data")).toBe(8);
+  expect(await getJson("/_simulation/info")).toMatchObject({
+    routes: expect.arrayContaining([
+      expect.objectContaining({ method: "REPORT", detailUrl: "/_simulation/REPORT/search" }),
+    ]),
+  });
+  expect(await getJson("/_simulation/REPORT/search")).toMatchObject({
+    contract: { operation: { method: "REPORT", operationId: "report" } },
+  });
+  expect(await getJson("/_simulation/specs/openapi-1")).toEqual(document32);
+});
+
+test("keeps version-specific keywords local to each document", async () => {
+  const paths = {
+    "/version": { query: {}, additionalOperations: { REPORT: {} } },
+  };
+  for (const openapi of ["3.0.3", "3.1.0"]) {
+    expect((await parseOpenApiSpec({ openapi, paths })).routes.size).toBe(0);
+  }
+  for (const openapi of versions) {
+    const schema = { type: "integer", nullable: true, minimum: 1, exclusiveMinimum: true };
+    const { routes } = await parseOpenApiSpec({
+      openapi,
+      paths: { "/limit": { post: { requestBody: body(schema), responses: {} } } },
+    });
+    const validators = buildRequestValidators(routes.get("post:/limit")!.operation);
+    const accepts = (value: unknown) =>
+      validators.safeParse({
+        params: {},
+        query: {},
+        headers: {},
+        cookies: {},
+        body: value,
+        contentType: "application/json",
+      }).success;
+    expect(accepts(null)).toBe(openapi === "3.0.3");
+    expect(accepts(1)).toBe(openapi !== "3.0.3");
+  }
+  expect(() =>
+    createFoundationSimulationServer({
+      openapi: [
+        {
+          document: [{ openapi: "3.0.3" }, { openapi: "3.2.1" }],
+          handlers: () => ({}),
+        },
+      ],
+    })(),
+  ).toThrow(/separate openapi entries/);
+});
+
+test("warns for unsupported case-sensitive methods and diagnoses conflicting parameters", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const spec = await parseOpenApiSpec({
+      openapi: "3.2.0",
+      paths: { "/items": { additionalOperations: { report: {}, CustomVerb: {}, REPORT: {} } } },
+    });
+    expect(spec.version).toBe("3.2");
+    expect([...spec.routes.keys()]).toEqual(["REPORT:/items"]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("report /items"));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("CustomVerb /items"));
+  } finally {
+    warn.mockRestore();
+  }
+  await expect(
+    parseOpenApiSpec({
+      openapi: "3.2.0",
+      paths: {
+        "/items": {
+          parameters: [{ in: "query", name: "id", schema: integer }],
+          get: { parameters: [{ name: "all", in: "querystring", content: jsonContent }] },
+        },
+      },
+      components: document32.components,
+    }),
+  ).rejects.toThrow(/GET \/items.*querystring.*query/);
+});
+
+test("diagnoses unsupported item schemas while allowing custom streaming responses", async ({
+  onTestFinished,
+}) => {
+  const responses = {
+    200: { content: { "text/event-stream": { itemSchema: { type: "string" } } } },
+  };
+  const server = await createFoundationSimulationServer({
+    openapi: [
+      {
+        document: {
+          openapi: "3.2.0",
+          info,
+          paths: {
+            "/stream": { get: { operationId: "stream", responses } },
+            "/buffered": { get: { operationId: "buffered", responses } },
+            "/automatic": { get: { operationId: "automatic", responses } },
+          },
+        },
+        handlers: () => ({
+          buffered: (_parsed, _req, res) => res.type("text/event-stream").end("data: done\n\n"),
+          stream: (_parsed, _req, res) => {
+            res.type("text/event-stream");
+            res.write("data: hello\n\n");
+            res.end();
+          },
+        }),
+      },
+    ],
+  })().listen(0);
+  onTestFinished(() => server.ensureClose());
+  const base = `http://127.0.0.1:${server.port}`;
+  expect(await (await fetch(base + "/stream")).text()).toBe("data: hello\n\n");
+  const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    expect(await (await fetch(base + "/buffered")).text()).toBe("data: done\n\n");
+    expect(warning).toHaveBeenCalledWith(
+      expect.stringMatching(/GET \/buffered.*text\/event-stream.*itemSchema/),
+    );
+  } finally {
+    warning.mockRestore();
+  }
+  const automatic = await fetch(base + "/automatic");
+  expect(automatic.status).toBe(500);
+  expect(await automatic.json()).toMatchObject({
+    error: expect.stringMatching(/automatic.*text\/event-stream.*itemSchema/),
+  });
+});

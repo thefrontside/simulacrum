@@ -24,6 +24,7 @@ import {
   defaultResponseStatus,
 } from "./openapi/index.ts";
 import type { GenerateOpenApiTypesOptions } from "./openapi/index.ts";
+import { warnForStreaming } from "./openapi/response.ts";
 import { openApiSchemaToZod } from "./openapi/schema.ts";
 import type { OpenApiFormatValidators } from "./openapi/schema.ts";
 import type { OpenApiDocument, Operation } from "./openapi/parser.ts";
@@ -43,7 +44,9 @@ export type {
   OpenApiSchemaType,
 } from "./openapi/static-types.ts";
 export type { OpenApiFormatValidator, OpenApiFormatValidators } from "./openapi/schema.ts";
+export type { OpenApi32Document, OpenApiVersion } from "./openapi/document.ts";
 export type { ParsedRequestData } from "./openapi/index.ts";
+import { isExpressMethod } from "./methods.ts";
 import { createSimulationStore } from "./store/index.ts";
 import type {
   SimulationStore,
@@ -421,6 +424,7 @@ export function createFoundationSimulationServer<
           for (const path of [layer.path].flat()) {
             const url = String(path);
             for (let stack of layer.stack) {
+              if (!isExpressMethod(stack.method)) continue;
               const routeId = normalizeRouteId(`${stack.method}:${url}`);
               const contract = routeContractEntries.get(routeId);
               const responseStatuses = contract ? routeContractStatusCodes(contract) : [200];
@@ -428,7 +432,7 @@ export function createFoundationSimulationServer<
                 type: "JSON",
                 behavior: "handler-backed",
                 url,
-                method: stack.method as SimulationRoute["method"],
+                method: stack.method,
                 calls: 0,
                 defaultCode: defaultStatusFromCodes(responseStatuses),
                 responses: responseStatuses,
@@ -505,6 +509,7 @@ export function createFoundationSimulationServer<
             for (const routeInfo of orderedRoutes) {
               const { operation, method, expressPath: url } = routeInfo;
               const routeId = normalizeRouteId(`${method}:${url}`);
+              const wireMethod = method.toUpperCase();
               const handler = operation.operationId
                 ? flatHandlers[operation.operationId]
                 : undefined;
@@ -515,7 +520,7 @@ export function createFoundationSimulationServer<
               >();
 
               router.all(url.replace(/\/+$/, "") || "/", async (req, res, next) => {
-                if (req.method.toLowerCase() !== method) return next("route");
+                if (req.method !== wireMethod) return next("route");
 
                 const matchedUrl = req.url;
                 const requestUrl = requestUrls.get(req) ?? matchedUrl;
@@ -524,6 +529,7 @@ export function createFoundationSimulationServer<
                   req.url = matchedUrl;
                   next(error);
                 };
+                const queryStart = requestUrl.indexOf("?");
                 const rawRequest: RawRequestData = {
                   params: Object.fromEntries(
                     Object.entries(req.params).map(([name, value]) => [
@@ -532,6 +538,7 @@ export function createFoundationSimulationServer<
                     ]),
                   ),
                   query: req.query as Record<string, unknown>,
+                  rawQuery: queryStart === -1 ? "" : requestUrl.slice(queryStart + 1),
                   headers: normalizeHeaders(req.headers),
                   cookies: parseCookies(req.headers.cookie),
                   body: req.body,
@@ -590,6 +597,8 @@ export function createFoundationSimulationServer<
                   const { status, mock, contentType } = responseMock;
                   const response = res.status(status);
                   if (contentType) response.set("Content-Type", contentType);
+                  if (responseMock.serialized !== undefined)
+                    return response.send(responseMock.serialized);
                   if (!contentType || isJsonMediaType(contentType)) return response.json(mock);
                   const body =
                     typeof mock === "string" || Buffer.isBuffer(mock) ? mock : JSON.stringify(mock);
@@ -603,7 +612,7 @@ export function createFoundationSimulationServer<
                   ...(operation.operationId ? { operationId: operation.operationId } : {}),
                   validation: true,
                   url,
-                  method: method as SimulationRoute["method"],
+                  method,
                   calls: 0,
                   defaultCode: defaultResponseStatus(operation),
                   responses: responseStatusCodes(operation),
@@ -848,8 +857,13 @@ export function createFoundationSimulationServer<
   };
 }
 
-const mergeDocumentArray = (_documents: PartialDocument[]): OpenApiDocument => {
-  let document = defu({}, ..._documents);
+const mergeDocumentArray = (_documents: (OpenApiDocument | PartialDocument)[]): OpenApiDocument => {
+  const versions = new Set(
+    _documents.map((doc) => doc.openapi?.split(".").slice(0, 2).join(".")).filter(Boolean),
+  );
+  if (versions.size > 1)
+    throw new Error("Use separate openapi entries for different OpenAPI versions");
+  const document = defu({}, ..._documents);
   return document as OpenApiDocument;
 };
 
@@ -949,6 +963,9 @@ function validateResponse(
     }
     return { success: true };
   }
+  if (warnForStreaming(operation, mediaType)) {
+    return { success: true };
+  }
   if (mediaType.entry.schema === undefined) {
     return { success: true };
   }
@@ -958,6 +975,8 @@ function validateResponse(
   if (responseSchema === undefined) {
     responseSchema = openApiSchemaToZod(mediaType.entry.schema, {
       mode: "response",
+      version: operation.version,
+      baseUri: operation.baseUri,
       ...(strictSchemas ? { strictSchemas: true } : {}),
       ...(formatValidators ? { formatValidators } : {}),
       ...(operation.resolveRef ? { resolveRef: operation.resolveRef } : {}),

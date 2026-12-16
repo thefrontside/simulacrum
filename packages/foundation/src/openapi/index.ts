@@ -28,13 +28,19 @@ import { z } from "zod";
 import { openApiSchemaToZod } from "./schema.ts";
 import type { SchemaOptions } from "./schema.ts";
 import { resolveObjectReference, type Operation } from "./parser.ts";
-import { selectContent, normalizeMediaType } from "./response.ts";
+import {
+  selectContent,
+  normalizeMediaType,
+  warnForStreaming,
+  type SelectedContent,
+} from "./response.ts";
 
 type ZodTypeAny = z.ZodType;
 
 export type OpenApiLocation = "params" | "query" | "headers" | "cookies";
 
 export interface RawRequestData {
+  rawQuery?: string;
   params: Record<string, unknown>;
   query: Record<string, unknown>;
   headers: Record<string, unknown>;
@@ -77,6 +83,8 @@ export function buildRequestValidators(
   const schemaOptions: SchemaOptions = {
     ...options,
     mode: "request",
+    version: operation.version,
+    baseUri: operation.baseUri,
     coerce: true,
     ...(operation.resolveRef ? { resolveRef: operation.resolveRef } : {}),
   };
@@ -101,6 +109,11 @@ export function buildRequestValidators(
   }
 
   const body = requestBodySchema(operation);
+  const querystring =
+    operation.version === "3.2"
+      ? parameters.find((parameter) => parameter.in === "querystring")
+      : undefined;
+  const parseQuerystring = querystring && buildQuerystringParser(querystring, schemaOptions);
   const queryParameters = grouped.get("query") ?? [];
   const freeFormParameter = [...queryParameters]
     .reverse()
@@ -118,27 +131,40 @@ export function buildRequestValidators(
       const issues: any[] = [];
       const parsed = {
         params: { ...input.params },
-        query: { ...input.query },
+        query: parseQuerystring ? {} : { ...input.query },
         headers: { ...input.headers },
         cookies: { ...input.cookies },
         body: input.body,
       } satisfies ParsedRequestData;
 
       const extraQuery: Record<string, unknown> = {};
-      for (const [name, value] of Object.entries(input.query)) {
-        if (queryParameters.some((parameter) => consumesQueryKey(parameter, name))) continue;
-        const result = extraQuerySchema.safeParse(value);
+      if (parseQuerystring) {
+        const result = parseQuerystring(input.rawQuery);
         if (result.success) {
-          parsed.query[name] = result.data;
-          extraQuery[name] = result.data;
-        } else
-          issues.push({
-            code: "custom",
-            path: ["query", name],
-            message: freeFormQuery ? "Invalid query parameter" : "Unexpected query parameter",
-          });
+          if (result.data !== undefined) parsed.query = { [querystring.name]: result.data };
+        } else {
+          issues.push(
+            ...result.error.issues.map((issue) => ({
+              ...issue,
+              path: ["query", querystring.name, ...issue.path],
+            })),
+          );
+        }
+      } else {
+        for (const [name, value] of Object.entries(input.query)) {
+          if (queryParameters.some((parameter) => consumesQueryKey(parameter, name))) continue;
+          const result = extraQuerySchema.safeParse(value);
+          if (result.success) {
+            parsed.query[name] = result.data;
+            extraQuery[name] = result.data;
+          } else
+            issues.push({
+              code: "custom",
+              path: ["query", name],
+              message: freeFormQuery ? "Invalid query parameter" : "Unexpected query parameter",
+            });
+        }
       }
-
       for (const [location, locationParameters] of grouped) {
         const source = input[location];
         const values = location === "query" ? { ...parsed.query } : { ...source };
@@ -174,7 +200,13 @@ export function buildRequestValidators(
       }
 
       if (body) {
-        const bodyResult = parseRequestBody(body, input.body, input.contentType, schemaOptions);
+        const bodyResult = parseRequestBody(
+          operation,
+          body,
+          input.body,
+          input.contentType,
+          schemaOptions,
+        );
         if (!bodyResult.success)
           issues.push(
             ...bodyResult.error.issues.map((issue) => ({
@@ -191,6 +223,66 @@ export function buildRequestValidators(
       return { success: true, data: parsed };
     },
   };
+}
+
+function buildQuerystringParser(parameter: Record<string, any>, options: SchemaOptions) {
+  const selected = selectContent(parameter.content, undefined)!;
+  const mediaType = normalizeMediaType(selected.mediaType)!;
+  const json = mediaType === "application/json" || mediaType.endsWith("+json");
+  const schema = openApiSchemaToZod(selected.entry.schema ?? true, { ...options, coerce: !json });
+  return (raw: string | undefined) => {
+    const fail = (message: string): RequestValidationFailure => ({
+      success: false,
+      error: new z.ZodError([{ code: "custom", input: undefined, path: [], message }]),
+    });
+    if (!raw)
+      return parameter.required
+        ? fail("Query string is required")
+        : { success: true as const, data: undefined };
+    let value: unknown;
+    try {
+      if (mediaType === "application/x-www-form-urlencoded") {
+        value = decodeFormQuery(raw, selected, options.resolveRef);
+      } else {
+        const decoded = decodeURIComponent(raw);
+        value = json ? JSON.parse(decoded) : decoded;
+      }
+    } catch {
+      return fail(`Invalid ${mediaType} query string`);
+    }
+    return schema.safeParse(value);
+  };
+}
+
+function decodeFormQuery(
+  raw: string,
+  selected: SelectedContent,
+  resolveRef: SchemaOptions["resolveRef"],
+) {
+  const schema = resolveObjectReference(selected.entry.schema, resolveRef) as
+    | Record<string, any>
+    | undefined;
+  const form = new Map<string, string[]>();
+  for (const [name, value] of new URLSearchParams(raw)) {
+    const values = form.get(name);
+    if (values) values.push(value);
+    else form.set(name, [value]);
+  }
+  const result: Record<string, unknown> = Object.create(null);
+  for (const [name, values] of form) {
+    const property = resolveObjectReference(
+      schema?.properties?.[name] ?? schema?.additionalProperties,
+      resolveRef,
+    ) as Record<string, any> | undefined;
+    const encoding = selected.entry.encoding?.[name];
+    if (property?.type === "array" && encoding?.explode === false) {
+      const delimiter = arrayDelimiter(encoding.style ?? "form");
+      result[name] = values.flatMap((value) => value.split(delimiter));
+    } else {
+      result[name] = property?.type === "array" || values.length > 1 ? values : values[0];
+    }
+  }
+  return result;
 }
 
 function consumesQueryKey(parameter: any, name: string): boolean {
@@ -222,6 +314,7 @@ function requestBodySchema(operation: Operation): {
 }
 
 function parseRequestBody(
+  operation: Operation,
   body: { required: boolean; content: Record<string, any> },
   value: unknown,
   contentType: string | undefined,
@@ -245,6 +338,9 @@ function parseRequestBody(
     };
   }
 
+  if (warnForStreaming(operation, selected)) {
+    return { success: true, data: value };
+  }
   if (value === undefined && !body.required) return { success: true, data: value };
   if (value === undefined && body.required) {
     return {

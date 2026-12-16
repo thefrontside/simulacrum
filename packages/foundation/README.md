@@ -53,7 +53,7 @@ The foundation dashboard at `/_simulation` lists routes and recent requests. Fou
 
 `GET /_simulation/state` returns `{ type: "snapshot", state }` with the full store state, including `state.simulationRoutes` and `state.simulationLogs`. The `/_simulation/events` WebSocket sends the same snapshot on connect and coalesces subsequent state changes into live updates. Custom pages and local tools can use these diagnostics endpoints directly.
 
-OpenAPI 3.0 and 3.1 documents can drive routing, request/response validation, and automatic mocks. Security requirements in the document are intentionally not enforced because exposing normally protected data is useful when simulating an API.
+OpenAPI 3.0, 3.1, and 3.2 documents can drive routing, request/response validation, and automatic mocks. Security requirements in the document are intentionally not enforced because exposing normally protected data is useful when simulating an API.
 
 See the `./example` and `./tests` folders for integrated examples along with the API reference below. Additionally, other simulators within the monorepo and `@simulacrum` namespace are being built atop this foundation.
 
@@ -131,7 +131,17 @@ This takes a path pointing to a directory of JSON files. It is the quickest meth
 
 ### `openapi`
 
-The simulator supports OpenAPI 3.0.x and 3.1.x documents for routing, mock responses, request and response validation, and custom handlers. It checks the parts of the contract used by the simulator and does not validate the entire OpenAPI document.
+The simulator supports OpenAPI 3.0.x, 3.1.x, and 3.2.x documents for routing, mock responses, request and response validation, and custom handlers. It checks the parts of the contract used by the simulator and does not validate the entire OpenAPI document.
+
+Use separate `openapi` entries with their own `apiRoot` to serve multiple versions together. An array in one entry’s `document` merges fragments of a single specification. OpenAPI 3.0 uses `nullable` and boolean exclusive bounds. For 3.1 and 3.2, include `"null"` in the allowed types and use numeric exclusive bounds.
+
+For OpenAPI 3.2, use `as const satisfies OpenApi32Document` to check a TypeScript document while preserving literal types for handler inference.
+
+- Declare `QUERY` with the `query` field. Use `additionalOperations` for methods such as `REPORT`. The simulator warns at startup and skips methods the current Node HTTP server cannot route.
+- A parameter with `in: "querystring"` consumes the entire query string. For a parameter named `filters`, the handler receives the decoded value in `parsed.query.filters`. Declare one media type in `content`, such as `application/x-www-form-urlencoded` or `application/json`. For JSON, percent-encode the entire JSON value. Combining this parameter with individual query parameters fails at startup.
+- `$self` sets the document base URI. Request bodies, responses, and parameters can reference `components.mediaTypes`. Load external documents before passing the specification to the simulator.
+- Mocks support `dataValue` and `serializedValue`. For serialized JSON the simulator checks the decoded value and sends the original text.
+- Use a custom Express handler for streaming responses. Automatic mocks return a diagnostic for streaming media types and `itemSchema`. Automatic validation warns and skips unsupported streaming content. Handlers can stream directly with `res.write()`.
 
 Routes without a handler check declared examples against the response schema on first use. A valid example is preferred, starting with media-type examples. If generation fails after invalid examples are skipped, the simulator returns a JSON error with the operation, response status, and failing schema paths. Handler-backed routes can use `OpenApiHandler<Body, Status>` when returning `{ status, json }` so TypeScript checks the response body while the simulator still performs runtime validation. For a TypeScript OAS value declared with `as const`, `OpenApiHandlersFor<typeof document>` can infer local component references, nested containers, path-item and operation parameters, optional request bodies, response statuses, and response bodies. A cast remains available when the OAS schema is intentionally inaccurate. Runtime response validation applies to `res.json()`, schema-compatible `res.send()` calls, and one-shot `res.end(chunk)` calls. Streaming writes with `res.write()` are not buffered for validation.
 

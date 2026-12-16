@@ -10,7 +10,9 @@ export type OpenApiSchemaType<Schema, Document = Schema> = Schema extends AnyRec
   ? Schema extends { $ref: infer Ref extends string }
     ? OpenApiSchemaType<ResolveJsonPointer<Document, Ref>, Document>
     : Schema extends { nullable: true }
-      ? OpenApiSchemaTypeWithoutNullable<Schema, Document> | null
+      ?
+          | OpenApiSchemaTypeWithoutNullable<Schema, Document>
+          | (Document extends { openapi: `3.${1 | 2}.${string}` } ? never : null)
       : OpenApiSchemaTypeWithoutNullable<Schema, Document>
   : unknown;
 
@@ -137,7 +139,11 @@ type AdditionalProperties<Schema, Document> = Schema extends {
 
 export type ResolveJsonPointer<Root, Ref extends string> = Ref extends `#/${infer Path}`
   ? ResolvePointerPath<Root, Path>
-  : unknown;
+  : Root extends { $self: infer Self extends string }
+    ? Ref extends `${Self}#/${infer Path}`
+      ? ResolvePointerPath<Root, Path>
+      : unknown
+    : unknown;
 
 type ResolvePointerPath<Value, Path extends string> = Path extends `${infer Head}/${infer Tail}`
   ? ResolvePointerPart<Value, Head> extends infer Next
@@ -161,6 +167,10 @@ type DecodePointerPart<Part extends string> = Part extends `${infer Prefix}~1${i
 
 type PathsOf<Document> = Document extends { paths: infer Paths extends AnyRecord } ? Paths : {};
 
+type PathOperations<Item> = Item extends { additionalOperations: infer Additional }
+  ? Omit<Item, "additionalOperations"> & Additional
+  : Item;
+
 type OperationFromPathItem<PathItem, OperationId extends PropertyKey> = PathItem extends AnyRecord
   ? {
       [Key in keyof PathItem]: PathItem[Key] extends { operationId: OperationId }
@@ -180,11 +190,16 @@ type OperationIdsFromPathItem<PathItem> = PathItem extends AnyRecord
   : never;
 
 export type OpenApiOperationId<Document> = {
-  [Path in keyof PathsOf<Document>]: OperationIdsFromPathItem<PathsOf<Document>[Path]>;
+  [Path in keyof PathsOf<Document>]: OperationIdsFromPathItem<
+    PathOperations<PathsOf<Document>[Path]>
+  >;
 }[keyof PathsOf<Document>];
 
 export type OpenApiOperationFor<Document, OperationId extends PropertyKey> = {
-  [Path in keyof PathsOf<Document>]: OperationFromPathItem<PathsOf<Document>[Path], OperationId>;
+  [Path in keyof PathsOf<Document>]: OperationFromPathItem<
+    PathOperations<PathsOf<Document>[Path]>,
+    OperationId
+  >;
 }[keyof PathsOf<Document>];
 
 export type OpenApiOperationForPath<
@@ -192,8 +207,8 @@ export type OpenApiOperationForPath<
   Path extends keyof PathsOf<Document>,
   Method extends PropertyKey,
 > = PathsOf<Document>[Path] extends AnyRecord
-  ? Method extends keyof PathsOf<Document>[Path]
-    ? PathsOf<Document>[Path][Method]
+  ? Method extends keyof PathOperations<PathsOf<Document>[Path]>
+    ? PathOperations<PathsOf<Document>[Path]>[Method]
     : never
   : never;
 
@@ -225,11 +240,13 @@ type ContentBody<Content, Document> = Content extends AnyRecord
       : undefined
   : undefined;
 
-type MediaTypeBody<Entry, Document> = Entry extends { schema: infer Schema }
-  ? OpenApiSchemaType<Schema, Document>
-  : Entry extends { example: infer Example }
-    ? Example
-    : undefined;
+type MediaTypeBody<Entry, Document> = Entry extends { $ref: infer Ref extends string }
+  ? MediaTypeBody<ResolveJsonPointer<Document, Ref>, Document>
+  : Entry extends { schema: infer Schema }
+    ? OpenApiSchemaType<Schema, Document>
+    : Entry extends { example: infer Example }
+      ? Example
+      : undefined;
 
 type Digit = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 type NumericString<Value> = Value extends `${infer Status extends number}` ? Status : never;
@@ -365,7 +382,12 @@ type OpenApiRequestForOperation<
 > = Operation extends infer CurrentOperation
   ? {
       params: ParametersForLocation<CurrentOperation, "path", Document, PathParameters>;
-      query: ParametersForLocation<CurrentOperation, "query", Document, PathParameters>;
+      query: ParametersForLocation<
+        CurrentOperation,
+        "query" | "querystring",
+        Document,
+        PathParameters
+      >;
       headers: ParametersForLocation<CurrentOperation, "header", Document, PathParameters>;
       cookies: ParametersForLocation<CurrentOperation, "cookie", Document, PathParameters>;
       body: RequestBodyOf<CurrentOperation, Document>;
@@ -374,7 +396,7 @@ type OpenApiRequestForOperation<
 
 type OpenApiRequestForOperationId<Document, OperationId extends PropertyKey> = {
   [Path in keyof PathsOf<Document>]: OpenApiRequestForOperation<
-    OperationFromPathItem<PathsOf<Document>[Path], OperationId>,
+    OperationFromPathItem<PathOperations<PathsOf<Document>[Path]>, OperationId>,
     Document,
     ParametersOf<PathsOf<Document>[Path]>
   >;

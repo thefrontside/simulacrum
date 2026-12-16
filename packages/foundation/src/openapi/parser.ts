@@ -1,15 +1,92 @@
-import type { OpenAPIV3, OpenAPIV3_1 } from "openapi-types";
+import { METHODS } from "node:http";
+import { fixedMethods, isAdditionalMethod, isFixedMethod, type OpenApiMethod } from "../methods.ts";
+import type { OpenAPIV3 } from "openapi-types";
+import type { OpenApiDocument, OpenApiVersion } from "./document.ts";
+export type { OpenApiDocument, OpenApiVersion } from "./document.ts";
 
-export type OpenApiDocument = OpenAPIV3.Document | OpenAPIV3_1.Document;
+// Standalone route fragments can omit the document header.
+function documentVersion(version = "3.1.0"): OpenApiVersion {
+  const minor = version.match(/^(3\.[012])\.\d+$/)?.[1];
+  if (minor === "3.0" || minor === "3.1" || minor === "3.2") return minor;
+  throw new Error(`Unsupported OpenAPI version: ${version}`);
+}
+
+function operationsForPath(item: Record<string, unknown>, version: OpenApiVersion, path: string) {
+  const entries: [OpenApiMethod, unknown][] = [];
+  for (const method of fixedMethods) {
+    if (item[method]) entries.push([method, item[method]]);
+  }
+  if (version !== "3.2") return entries;
+
+  function warnUnsupported(method: string) {
+    console.warn(
+      `[OpenAPI] Skipping ${method} ${path}: this Node HTTP server cannot route that method`,
+    );
+  }
+  if (item.query) {
+    if (METHODS.includes("QUERY")) entries.push(["query", item.query]);
+    else warnUnsupported("QUERY");
+  }
+  for (const [method, operation] of Object.entries(item.additionalOperations ?? {})) {
+    if (isAdditionalMethod(method)) entries.push([method, operation]);
+    else if (isFixedMethod(method)) {
+      throw new Error(`[OpenAPI] ${path} must declare ${method} using the fixed operation field`);
+    } else warnUnsupported(method);
+  }
+  return entries;
+}
+
+function resolveMediaTypes(value: Record<string, any>, resolveRef: (ref: string) => unknown) {
+  if (!value?.content) return value;
+  const content = Object.fromEntries(
+    Object.entries(value.content).map(([mediaType, media]) => {
+      const resolved = resolveObjectReference(media, resolveRef);
+      if (isRef(resolved))
+        throw new Error(`[OpenAPI] Unresolved ${mediaType} media type: ${resolved.$ref}`);
+      return [mediaType, resolved];
+    }),
+  );
+  return { ...value, content };
+}
+
+function validateQuerystring(
+  normalizedParameters: Record<string, any>[],
+  method: string,
+  template: string,
+) {
+  const querystrings = normalizedParameters.filter((p) => p.in === "querystring");
+  const [querystring] = querystrings;
+  if (!querystring) return;
+  if (querystrings.length > 1 || normalizedParameters.some((p) => p.in === "query")) {
+    throw new Error(
+      `[OpenAPI] ${method.toUpperCase()} ${template}: querystring cannot be combined with other query or querystring parameters`,
+    );
+  }
+  if (
+    !querystring.name ||
+    Object.keys(querystring.content ?? {}).length !== 1 ||
+    querystring.schema !== undefined
+  ) {
+    throw new Error(
+      `[OpenAPI] ${method.toUpperCase()} ${template}: querystring requires a name and exactly one content media type`,
+    );
+  }
+}
 
 export interface ParsedOpenApiSpec {
+  version: OpenApiVersion;
   document: OpenApiDocument;
   routes: Map<string, RouteInfo>;
 }
 
 export interface Operation {
+  version?: OpenApiVersion;
+  baseUri?: string;
+  summary?: string;
+  description?: string;
+  tags?: string[];
   operationId: string | undefined;
-  method: string;
+  method: OpenApiMethod;
   path: string;
   parameters: Record<string, any>[];
   requestBody?: Record<string, any> | undefined;
@@ -21,7 +98,7 @@ export interface RouteInfo {
   expressPath: string;
   template: string;
   pathParameterAliases: Record<string, string>;
-  method: string;
+  method: OpenApiMethod;
   operation: Operation;
 }
 
@@ -32,12 +109,19 @@ export async function parseOpenApiSpec(
   // Route registration should not validate or dereference an entire document.
   // Schemas are resolved by the route that uses them, on first request.
   const source = document as OpenApiDocument;
-  const resolveRef = createOpenApiRefResolver(source);
+  const version = documentVersion(source.openapi);
+  const baseUri = documentBaseUri(source, version);
+  const resolveRef = createOpenApiRefResolver(source, baseUri ?? fallbackBase);
+  const resolveContent = (entry: unknown) => {
+    const value = resolveObjectReference(entry, resolveRef);
+    if (!value || typeof value !== "object" || isRef(value)) return undefined;
+    return version === "3.2" ? resolveMediaTypes(value, resolveRef) : value;
+  };
 
   const routes = new Map<string, RouteInfo>();
 
   if (!source.paths || typeof source.paths !== "object") {
-    return { document: source, routes };
+    return { document: source, version, routes };
   }
 
   const root = apiRoot.replace(/\/+$/, "");
@@ -52,23 +136,10 @@ export async function parseOpenApiSpec(
     const pathItemRecord =
       pathItem && typeof pathItem === "object" ? (pathItem as Record<string, unknown>) : {};
 
-    const httpMethods = [
-      "head",
-      "get",
-      "post",
-      "put",
-      "delete",
-      "patch",
-      "options",
-      "trace",
-    ] as const;
-
-    for (const method of httpMethods) {
-      const operation = resolveObjectReference(pathItemRecord[method], resolveRef) as
-        | OpenAPIV3.OperationObject
-        | undefined;
+    for (const [method, rawOperation] of operationsForPath(pathItemRecord, version, template)) {
+      const operation = resolveObjectReference(rawOperation, resolveRef) as Record<string, any>;
       if (!operation) continue;
-      if (source.openapi?.startsWith("3.0.") && operation.responses === undefined) {
+      if (version === "3.0" && operation.responses === undefined) {
         console.warn(
           `[OpenAPI] ${method.toUpperCase()} ${template} is missing responses required by OpenAPI 3.0`,
         );
@@ -80,30 +151,30 @@ export async function parseOpenApiSpec(
       const opParams = operation.parameters ?? [];
       const parameters = new Map<string, Record<string, any>>();
       for (const entry of [...pathItemParams, ...opParams]) {
-        const parameter = resolveObjectReference(entry, resolveRef);
-        if (!parameter || typeof parameter !== "object" || isRef(parameter)) continue;
+        const parameter = resolveContent(entry);
+        if (!parameter) continue;
         const normalized = normalizeParameter(parameter);
         const name = normalized.in === "header" ? normalized.name?.toLowerCase() : normalized.name;
         parameters.set(`${normalized.in}:${name}`, normalized);
       }
 
-      let requestBody: Record<string, any> | undefined;
-      const resolvedRequestBody = resolveObjectReference(operation.requestBody, resolveRef);
-      if (resolvedRequestBody && !isRef(resolvedRequestBody)) {
-        requestBody = resolvedRequestBody;
-      }
+      const normalizedParameters = [...parameters.values()];
+      if (version === "3.2") validateQuerystring(normalizedParameters, method, template);
 
       const routeKey = `${method}:${fullPath}`;
       const op: Operation = {
+        ...(version === "3.2" ? operation : {}),
+        version,
+        ...(baseUri ? { baseUri } : {}),
         operationId: operation.operationId,
         method,
         path: fullPath,
-        parameters: [...parameters.values()],
-        requestBody,
+        parameters: normalizedParameters,
+        requestBody: resolveContent(operation.requestBody),
         responses: Object.fromEntries(
           Object.entries(operation.responses ?? {}).map(([status, response]) => [
             status,
-            resolveObjectReference(response, resolveRef),
+            resolveContent(response) ?? response,
           ]),
         ),
         resolveRef,
@@ -119,7 +190,7 @@ export async function parseOpenApiSpec(
     }
   }
 
-  return { document: source, routes };
+  return { document: source, version, routes };
 }
 
 export function openApiPathToExpressPath(
@@ -160,11 +231,16 @@ function isRef(obj: unknown): obj is OpenAPIV3.ReferenceObject {
   return Boolean(obj && typeof obj === "object" && "$ref" in obj && typeof obj.$ref === "string");
 }
 
+const fallbackBase = "https://simulator.invalid/openapi-root";
+
+function documentBaseUri(document: Record<string, any>, version: OpenApiVersion) {
+  return resolveUri(version === "3.2" ? document.$self : document.$id, fallbackBase);
+}
+
 export function createOpenApiRefResolver(
   document: OpenApiDocument | Record<string, any>,
+  rootBase = documentBaseUri(document, documentVersion(document.openapi)) ?? fallbackBase,
 ): (ref: string, baseUri?: string) => unknown {
-  const fallbackBase = "https://simulator.invalid/openapi-root";
-  const rootBase = resolveUri((document as Record<string, any>).$id, fallbackBase) ?? fallbackBase;
   const resources = new Map<string, object>([[rootBase, document]]);
   const anchors = new Map<string, Map<string, unknown>>();
   const visited = new WeakMap<object, Set<string>>();

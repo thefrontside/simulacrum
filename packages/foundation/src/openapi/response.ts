@@ -85,3 +85,33 @@ export function normalizeMediaType(contentType: string | undefined): string | un
 function isRef(value: any): value is { $ref: string } {
   return Boolean(value && typeof value === "object" && "$ref" in value);
 }
+
+const sequentialMediaTypes = new Set([
+  "text/event-stream",
+  "application/x-ndjson",
+  "application/ndjson",
+  "application/json-seq",
+]);
+
+export function streamingFeature(
+  operation: Operation,
+  selected: SelectedContent,
+): string | undefined {
+  if (operation.version !== "3.2") return;
+  const type = normalizeMediaType(selected.mediaType);
+  const keyword = ["itemSchema", "itemEncoding", "prefixEncoding"].find(
+    (key) => key in selected.entry,
+  );
+  if (!keyword && (!type || !sequentialMediaTypes.has(type))) return;
+  return `Unsupported streaming media type ${selected.mediaType}${keyword ? " (" + keyword + ")" : ""}`;
+}
+
+export function warnForStreaming(operation: Operation, selected: SelectedContent) {
+  const reason = streamingFeature(operation, selected);
+  if (!reason) return false;
+  const name = operation.operationId ? ` (${operation.operationId})` : "";
+  console.warn(
+    `[OpenAPI] ${operation.method.toUpperCase()} ${operation.path}${name}: ${reason}. Skipping automatic validation.`,
+  );
+  return true;
+}

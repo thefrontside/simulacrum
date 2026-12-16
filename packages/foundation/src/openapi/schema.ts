@@ -1,3 +1,4 @@
+import type { OpenApiVersion } from "./document.ts";
 import { z } from "zod";
 import { convertArraySchema, stableJson } from "./schema-arrays.ts";
 import { validateFormatBounds, validateOpenApiFormat } from "./schema-formats.ts";
@@ -13,6 +14,8 @@ export type OpenApiFormatValidator = (value: string) => boolean;
 export type OpenApiFormatValidators = Record<string, OpenApiFormatValidator | false>;
 
 export interface SchemaOptions {
+  version?: OpenApiVersion | undefined;
+  baseUri?: string | undefined;
   coerce?: boolean;
   mode?: SchemaMode;
   resolveRef?: (ref: string, baseUri?: string) => unknown;
@@ -22,10 +25,28 @@ export interface SchemaOptions {
   onUnsupportedSchema?: (keywords: string[]) => void;
 }
 
+export function allowsOpenApi30Keywords(version: OpenApiVersion | undefined) {
+  return version === undefined || version === "3.0";
+}
+
+// OpenAPI 3.0 uses booleans to make the corresponding minimum/maximum exclusive.
+export function exclusiveBounds(schema: Record<string, any>, version: OpenApiVersion | undefined) {
+  function bound(exclusive: unknown, limit: unknown) {
+    if (typeof exclusive === "number" && version !== "3.0") return exclusive;
+    if (allowsOpenApi30Keywords(version) && exclusive === true && typeof limit === "number")
+      return limit;
+    return undefined;
+  }
+  return {
+    lower: bound(schema.exclusiveMinimum, schema.minimum),
+    upper: bound(schema.exclusiveMaximum, schema.maximum),
+  };
+}
+
 const warnedUnsupportedSchemas = new WeakSet<object>();
 
 /**
- * Converts the JSON Schema dialects used by OpenAPI 3.0 and 3.1 into Zod.
+ * Converts the JSON Schema dialects used by OpenAPI 3.x into Zod.
  * The converter keeps a schema cache so recursive component schemas work while
  * resolving only the references reachable from the current route.
  */
@@ -35,7 +56,8 @@ export function openApiSchemaToZod(schema: unknown, options: SchemaOptions = {})
 
 export function createOpenApiSchemaConverter(options: SchemaOptions) {
   const converter = new SchemaConverter(options);
-  return (schema: unknown, baseUri?: string): ZodTypeAny => converter.convert(schema, [], baseUri);
+  return (schema: unknown, baseUri?: string): ZodTypeAny =>
+    converter.convert(schema, [], baseUri ?? options.baseUri);
 }
 
 class SchemaConverter {
@@ -205,7 +227,12 @@ class SchemaConverter {
       ? this.typeUnionSchema(schema)
       : this.typeSchema(schema);
 
-    if (schema.nullable === true && !isNullSchema(schema)) result = result.nullable();
+    if (
+      schema.nullable === true &&
+      allowsOpenApi30Keywords(this.options.version) &&
+      !isNullSchema(schema)
+    )
+      result = result.nullable();
 
     const stages: ZodTypeAny[] = [];
     if (schema.const !== undefined) stages.push(this.enumSchema([schema.const]));
@@ -405,17 +432,11 @@ class SchemaConverter {
     let numberSchema: any = z.number();
     const minimum = schema.minimum;
     const maximum = schema.maximum;
-    const exclusiveMinimum = schema.exclusiveMinimum;
-    const exclusiveMaximum = schema.exclusiveMaximum;
-
-    if (typeof minimum === "number")
-      numberSchema =
-        exclusiveMinimum === true ? numberSchema.gt(minimum) : numberSchema.min(minimum);
-    if (typeof maximum === "number")
-      numberSchema =
-        exclusiveMaximum === true ? numberSchema.lt(maximum) : numberSchema.max(maximum);
-    if (typeof exclusiveMinimum === "number") numberSchema = numberSchema.gt(exclusiveMinimum);
-    if (typeof exclusiveMaximum === "number") numberSchema = numberSchema.lt(exclusiveMaximum);
+    const { lower, upper } = exclusiveBounds(schema, this.options.version);
+    if (typeof minimum === "number") numberSchema = numberSchema.min(minimum);
+    if (typeof maximum === "number") numberSchema = numberSchema.max(maximum);
+    if (lower !== undefined) numberSchema = numberSchema.gt(lower);
+    if (upper !== undefined) numberSchema = numberSchema.lt(upper);
 
     if (schema.multipleOf !== undefined) numberSchema = numberSchema.multipleOf(schema.multipleOf);
     if (schema.format === "int32") {

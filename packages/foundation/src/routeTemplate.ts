@@ -6,7 +6,7 @@ const responseSubmit = (routeId: string, response: number) => /* HTML */ `<form
 >
   <input type="submit" name="${routeId}" value="${response}" />
 </form>`;
-const routeToId = (route: SimulationRoute) => `${route.method}:${route.url}`;
+const routeToId = (route: SimulationRoute) => `${route.method.toLowerCase()}:${route.url}`;
 export function routeDetailUrl(base: string, method: string, routePath: string): string {
   const suffix = routePath.replace(/^\//, "").split("/").map(encodeURIComponent).join("/");
   return `${base.replace(/\/$/, "")}/${method.toUpperCase()}/${suffix}`;

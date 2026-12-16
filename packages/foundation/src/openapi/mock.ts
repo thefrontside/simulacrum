@@ -1,6 +1,13 @@
+import { createOpenApiSchemaConverter } from "./schema.ts";
 import type { OpenApiDocument, Operation } from "./parser.ts";
-import { createOpenApiRefResolver } from "./parser.ts";
-import { defaultResponseStatus, selectResponse, selectResponseContent } from "./response.ts";
+import { createOpenApiRefResolver, resolveObjectReference } from "./parser.ts";
+import {
+  defaultResponseStatus,
+  selectResponse,
+  selectResponseContent,
+  streamingFeature,
+  normalizeMediaType,
+} from "./response.ts";
 import {
   createMockFaker,
   createSchemaSampler,
@@ -8,7 +15,8 @@ import {
   type PathParams,
 } from "./mock-sampler.ts";
 
-type MockResponse = { status: number; mock: unknown; contentType?: string };
+type MockExample = { mock: unknown; serialized?: string };
+type MockResponse = MockExample & { status: number; contentType?: string };
 type MockResponseBuilder = (params: PathParams) => MockResponse;
 
 export function createMockResponseGenerator() {
@@ -58,45 +66,54 @@ function prepareMockResponse(
     return () => ({ status: statusCode, mock: {} });
   }
 
+  const unsupported = streamingFeature(operation, mediaType);
+  if (unsupported) throw new Error(unsupported);
   const resolveRef = operation.resolveRef ?? createOpenApiRefResolver(document);
-  const examples = responseExamples(mediaType.entry, resolveRef);
-  if (mediaType.entry.schema === undefined) {
-    const example = examples.next();
-    return () => ({
-      status: statusCode,
-      mock: example.done ? {} : example.value,
-      contentType: mediaType.mediaType,
-    });
+  const schemaOptions = { ...options, version: operation.version, baseUri: operation.baseUri };
+  const convert = createOpenApiSchemaConverter({ ...schemaOptions, resolveRef, mode: "response" });
+  const { entry, mediaType: contentType } = mediaType;
+  const validator = entry.schema === undefined ? undefined : convert(entry.schema);
+  for (const example of responseExamples(
+    entry,
+    resolveRef,
+    operation.version === "3.2" ? normalizeMediaType(contentType) : undefined,
+  )) {
+    if (!validator || validator.safeParse(example.mock).success) {
+      return () => ({ status: statusCode, contentType, ...example });
+    }
   }
+  if (!validator) return () => ({ status: statusCode, mock: {}, contentType });
 
-  const sample = createSchemaSampler(faker, mediaType.entry.schema, resolveRef, examples, options);
-  return (params) => ({
-    status: statusCode,
-    mock: sample(params),
-    contentType: mediaType.mediaType,
-  });
+  const sample = createSchemaSampler(faker, entry.schema, resolveRef, convert, schemaOptions);
+  return (params) => ({ status: statusCode, mock: sample(params), contentType });
 }
 
 function* responseExamples(
   media: Record<string, any>,
   resolveRef: (ref: string) => unknown,
-): Generator<unknown, void, unknown> {
-  if (media.example !== undefined) yield media.example;
+  mediaType: string | undefined,
+): Generator<MockExample> {
+  if (media.example !== undefined) yield { mock: media.example };
   for (const example of Object.values(media.examples ?? {})) {
-    const value = resolveExample(example, resolveRef);
-    if (value !== undefined) yield value;
-  }
-}
-
-function resolveExample(example: unknown, resolveRef: (ref: string) => unknown): unknown {
-  const seen = new Set<string>();
-  while (example && typeof example === "object") {
-    if (!("$ref" in example) || typeof example.$ref !== "string") {
-      return "value" in example ? example.value : undefined;
+    const resolved = resolveObjectReference(example, resolveRef);
+    if (!resolved || typeof resolved !== "object") continue;
+    if (
+      mediaType &&
+      "serializedValue" in resolved &&
+      typeof resolved.serializedValue === "string"
+    ) {
+      const serialized = resolved.serializedValue;
+      if (mediaType === "application/json" || mediaType.endsWith("+json")) {
+        try {
+          yield { mock: JSON.parse(serialized), serialized };
+        } catch {
+          // Skip malformed JSON and try the data value or the next example.
+        }
+      } else {
+        yield { mock: "dataValue" in resolved ? resolved.dataValue : serialized, serialized };
+      }
     }
-    if (seen.has(example.$ref)) return undefined;
-    seen.add(example.$ref);
-    example = resolveRef(example.$ref);
+    if (mediaType && "dataValue" in resolved) yield { mock: resolved.dataValue };
+    if ("value" in resolved) yield { mock: resolved.value };
   }
-  return undefined;
 }
