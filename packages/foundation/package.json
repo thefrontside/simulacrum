@@ -73,7 +73,7 @@
     "tsc": "tsc --noEmit"
   },
   "dependencies": {
-    "@bomb.sh/router": "^0.8.1",
+    "@bomb.sh/router": "^0.8.2",
     "@faker-js/faker": "catalog:",
     "cors": "^2.8.6",
     "defu": "^6.1.7",
