@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { convertObjToProp } from "@simulacrum/foundation-simulator";
 import { faker } from "@faker-js/faker";
+import { createHash } from "node:crypto";
+import { blobBytes } from "../utils.ts";
 
 export const githubUserSchema = z
   .object({
@@ -355,9 +357,8 @@ export const githubBlobSchema = z
     encoding: z.union([z.literal("string"), z.literal("base64")]).default("string"),
     owner: z.string(),
     repo: z.string(),
-    // below we ensure that one of these is specified, but the other is then optional
-    path: z.string(),
-    sha: z.string(),
+    path: z.string().default(""),
+    sha: z.string().default(""),
   })
   .transform((blob, ctx) => {
     if (!blob.path && !blob.sha) {
@@ -368,6 +369,10 @@ export const githubBlobSchema = z
       return z.NEVER;
     }
 
+    if (!blob.sha) {
+      const bytes = blobBytes(blob);
+      blob.sha = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+    }
     return blob;
   });
 export type GitHubBlob = z.infer<typeof githubBlobSchema>;
@@ -404,7 +409,9 @@ export const convertInitialStateToStoreState = (initialState: GitHubStore | unde
     organizations: convertObjToProp(initialState.organizations, "login"),
     blobs: Object.fromEntries(
       initialState.blobs.map((blob) => [
-        `${blob.owner}/${blob.repo}/${blob.path || blob.sha}`,
+        blob.path
+          ? `${blob.owner}/${blob.repo}/${blob.path}`
+          : `sha:${blob.owner}/${blob.repo}/${blob.sha}`,
         blob,
       ]),
     ),

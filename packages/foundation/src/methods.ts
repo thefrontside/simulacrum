@@ -42,6 +42,5 @@ export function isAdditionalMethod(method: string): method is AdditionalMethod {
 }
 
 export function isFixedMethod(method: string) {
-  const name = method.toLowerCase();
-  return name === "query" || fixedMethods.some((fixed) => fixed === name);
+  return method === "QUERY" || fixedMethods.some((fixed) => fixed.toUpperCase() === method);
 }

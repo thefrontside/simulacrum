@@ -25,10 +25,11 @@ import {
 } from "./openapi/index.ts";
 import type { GenerateOpenApiTypesOptions } from "./openapi/index.ts";
 import type { OpenApiUnhandledResponsePreference } from "./openapi/mock.ts";
-import { warnForStreaming } from "./openapi/response.ts";
+import { isJsonMediaType, warnForStreaming } from "./openapi/response.ts";
 import { openApiSchemaToZod } from "./openapi/schema.ts";
 import type { OpenApiFormatValidators } from "./openapi/schema.ts";
 import type { OpenApiDocument, Operation } from "./openapi/parser.ts";
+import { normalizeOpenApiPath } from "./openapi/parser.ts";
 import type { ParsedRequestData, RawRequestData } from "./openapi/index.ts";
 import type {
   OpenApiOperationId,
@@ -516,13 +517,24 @@ export function createFoundationSimulationServer<
               const handler = operation.operationId
                 ? flatHandlers[operation.operationId]
                 : undefined;
+              const definition: SimulationRoute = {
+                type: "OpenAPI",
+                behavior: handler ? "handler-backed" : "oas-generated",
+                ...(operation.operationId ? { operationId: operation.operationId } : {}),
+                validation: true,
+                url,
+                method,
+                calls: 0,
+                defaultCode: defaultResponseStatus(operation),
+                responses: responseStatusCodes(operation),
+              };
               let requestValidators: ReturnType<typeof buildRequestValidators> | undefined;
               const responseSchemas = new Map<
                 string,
                 ReturnType<typeof openApiSchemaToZod> | null
               >();
 
-              router.all(url.replace(/\/+$/, "") || "/", async (req, res, next) => {
+              router.all(url, async (req, res, next) => {
                 if (req.method !== wireMethod) return next("route");
 
                 const matchedUrl = req.url;
@@ -554,10 +566,13 @@ export function createFoundationSimulationServer<
                 }
                 const parsed = validation.data;
 
-                const routeMetadata = simulationStore.schema.simulationRoutes.selectById(
-                  simulationStore.store.getState(),
-                  { id: routeId },
-                );
+                const routeMetadata =
+                  routeDefinitions.get(routeId)?.openapi?.operation === operation
+                    ? simulationStore.schema.simulationRoutes.selectById(
+                        simulationStore.store.getState(),
+                        { id: routeId },
+                      )
+                    : definition;
 
                 if (handler) {
                   const restoreResponse = wrapOpenApiResponse(res, {
@@ -582,7 +597,7 @@ export function createFoundationSimulationServer<
                   }
                 } else {
                   const statusCode =
-                    routeMetadata.url === "" ? undefined : routeMetadata.defaultCode;
+                    routeMetadata.url === "" ? definition.defaultCode : routeMetadata.defaultCode;
                   let responseMock: ReturnType<typeof mockResponseForOperation>;
                   try {
                     responseMock = mockResponseForOperation(
@@ -603,25 +618,10 @@ export function createFoundationSimulationServer<
                   if (responseMock.serialized !== undefined)
                     return response.send(responseMock.serialized);
                   if (!contentType || isJsonMediaType(contentType)) return response.json(mock);
-                  const body =
-                    typeof mock === "string" || Buffer.isBuffer(mock) ? mock : JSON.stringify(mock);
-                  return response.send(body);
+                  return response.send(mock);
                 }
               });
-              recordRoute(
-                {
-                  type: "OpenAPI",
-                  behavior: handler ? "handler-backed" : "oas-generated",
-                  ...(operation.operationId ? { operationId: operation.operationId } : {}),
-                  validation: true,
-                  url,
-                  method,
-                  calls: 0,
-                  defaultCode: defaultResponseStatus(operation),
-                  responses: responseStatusCodes(operation),
-                },
-                { operation, specId },
-              );
+              recordRoute(definition, { operation, specId });
             }
           }),
         );
@@ -1008,7 +1008,7 @@ function normalizeOpenApiUrl(url: string): string {
   const queryStart = url.indexOf("?");
   const pathname = queryStart < 0 ? url : url.slice(0, queryStart);
   const query = queryStart < 0 ? "" : url.slice(queryStart);
-  return (pathname.replace(/\/+$/, "") || "/") + query;
+  return normalizeOpenApiPath(pathname) + query;
 }
 
 function wrapOpenApiResponse(
@@ -1043,7 +1043,7 @@ function wrapOpenApiResponse(
     ensureContentType();
     return originalSend.call(res, body);
   };
-  res.end = ((chunk?: unknown, encoding?: BufferEncoding, callback?: () => void) => {
+  res.end = ((chunk?: unknown, encoding?: BufferEncoding | (() => void), callback?: () => void) => {
     if (!res.headersSent && method !== "HEAD" && ![204, 205, 304].includes(res.statusCode)) {
       ensureContentType();
       const result = validateResponse(
@@ -1066,6 +1066,13 @@ function wrapOpenApiResponse(
         res.removeHeader("ETag");
         res.removeHeader("Content-Length");
         res.removeHeader("Content-Encoding");
+        const done =
+          typeof chunk === "function"
+            ? chunk
+            : typeof encoding === "function"
+              ? encoding
+              : callback;
+        if (done) res.once("finish", () => done.call(res));
         return res
           .status(502)
           .type("application/json")
@@ -1081,11 +1088,6 @@ function wrapOpenApiResponse(
   }) as ExpressResponse["end"];
 
   return restore;
-}
-
-function isJsonMediaType(mediaType: string): boolean {
-  const normalized = mediaType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  return normalized === "application/json" || normalized.endsWith("+json");
 }
 
 function isJsonHandlerResult(value: unknown): value is { status: number; json: unknown } {

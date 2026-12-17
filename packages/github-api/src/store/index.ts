@@ -181,18 +181,21 @@ const inputSelectors = ({ createSelector, schema }: ExtendSimulationSelectors<Ex
     state: AnyState,
     owner: string,
     repo: string,
-    sha_or_path: string,
+    value: string,
+    matchBy?: "path" | "sha",
   ) => GitHubBlob | undefined = createSelector(
     schema.blobs.selectTableAsList,
     (_state: AnyState, owner: string) => owner,
     (_state: AnyState, _owner: string, repo: string) => repo,
     (_state: AnyState, _owner: string, _repo: string, shaOrPath: string) => shaOrPath,
-    (blobs, owner, repo, sha_or_path) => {
+    (_state: AnyState, _owner: string, _repo: string, _value: string, matchBy?: "path" | "sha") =>
+      matchBy,
+    (blobs, owner, repo, value, matchBy) => {
       const blob = blobs.find(
         (blob) =>
           blob.owner === owner &&
           blob.repo === repo &&
-          (blob.path === sha_or_path || blob.sha === sha_or_path),
+          (matchBy ? blob[matchBy] === value : blob.path === value || blob.sha === value),
       );
       return blob;
     },

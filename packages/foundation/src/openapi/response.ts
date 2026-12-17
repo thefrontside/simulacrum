@@ -82,6 +82,11 @@ export function normalizeMediaType(contentType: string | undefined): string | un
   return contentType?.split(";", 1)[0]?.trim().toLowerCase() || undefined;
 }
 
+export function isJsonMediaType(contentType: string | undefined): boolean {
+  const mediaType = normalizeMediaType(contentType);
+  return mediaType === "application/json" || mediaType?.endsWith("+json") === true;
+}
+
 function isRef(value: any): value is { $ref: string } {
   return Boolean(value && typeof value === "object" && "$ref" in value);
 }

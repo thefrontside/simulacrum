@@ -911,6 +911,38 @@ describe("OpenAPI request and schema support", () => {
     });
   });
 
+  test("rejects malformed JSON in content-based parameters", () => {
+    const validators = buildRequestValidators({
+      method: "get",
+      operationId: "read",
+      path: "/",
+      parameters: [
+        {
+          name: "term",
+          in: "query",
+          required: true,
+          content: { "application/json": { schema: { type: "string" } } },
+        },
+      ],
+      responses: {},
+    });
+    const request = (term: string) =>
+      validators.safeParse({
+        params: {},
+        query: { term },
+        headers: {},
+        cookies: {},
+        body: undefined,
+        contentType: undefined,
+      });
+    expect(request("hello")).toMatchObject({
+      success: false,
+      error: { issues: [{ path: ["query", "term"], message: "Invalid JSON parameter" }] },
+    });
+    expect(request('"hello"')).toMatchObject({ success: true, data: { query: { term: "hello" } } });
+    expect(request("7").success).toBe(false);
+  });
+
   test("preserves bytes and repeated fields in multipart bodies", () => {
     const validators = buildRequestValidators({
       method: "post",
@@ -933,11 +965,15 @@ describe("OpenAPI request and schema support", () => {
         },
       },
     })!;
+    const fileBytes = Buffer.concat([
+      Buffer.from([0, 255]),
+      Buffer.from("abcd--partxyz\r\n--part-not-a-delimiter\r\n"),
+    ]);
     const body = Buffer.concat([
       Buffer.from(
         '--part\r\nContent-Disposition: form-data; name="files"; filename="file.bin"\r\nContent-Type: application/octet-stream\r\n\r\n',
       ),
-      Buffer.from([0, 255]),
+      fileBytes,
       Buffer.from(
         '\r\n--part\r\nContent-Disposition: form-data; name="counts"\r\n\r\n1\r\n--part\r\nContent-Disposition: form-data; name="counts"\r\n\r\n2\r\n--part--\r\n',
       ),
@@ -960,7 +996,7 @@ describe("OpenAPI request and schema support", () => {
             {
               filename: "file.bin",
               contentType: "application/octet-stream",
-              data: Buffer.from([0, 255]),
+              data: fileBytes,
             },
           ],
         },
@@ -1823,6 +1859,7 @@ describe("OpenAPI request and schema support", () => {
   });
 
   test("restores response methods on handler fallthrough and rejects malformed JSON", async () => {
+    const onEnd = vi.fn();
     const operation = (operationId: string, contentType: string, type: string) => ({
       operationId,
       responses: { 200: { description: "ok", content: { [contentType]: { schema: { type } } } } },
@@ -1842,12 +1879,23 @@ describe("OpenAPI request and schema support", () => {
           }),
           handlers: () => ({
             skip: (_parsed, _req, _res, next) => next(),
-            broken: (_parsed, _req, res) => res.type("json").send("unquoted"),
+            broken: (_parsed, _req, res) => res.type("json").end("unquoted", "utf8", onEnd),
           }),
         },
         {
-          document: document({ "/skip": { get: operation("send", "application/json", "object") } }),
-          handlers: () => ({ send: () => ({ status: 200, json: { second: true } }) }),
+          document: document({
+            "/skip": {
+              get: {
+                responses: {
+                  201: {
+                    description: "Created",
+                    content: { "application/json": { schema: { const: { second: true } } } },
+                  },
+                },
+              },
+            },
+          }),
+          handlers: () => ({}),
         },
       ],
     })().listen(0);
@@ -1858,13 +1906,14 @@ describe("OpenAPI request and schema support", () => {
         contract: { documentUrl: "/_simulation/specs/openapi-1" },
       });
       const fallback = await fetch(`http://localhost:${server.port}/skip//`);
-      expect(fallback.status).toBe(200);
+      expect(fallback.status).toBe(201);
       expect(await fallback.json()).toEqual({ second: true });
       const invalid = await fetch(`http://localhost:${server.port}/broken`);
       expect(invalid.status).toBe(502);
       expect(await invalid.json()).toMatchObject({
         err: [{ message: "Invalid JSON response body" }],
       });
+      expect(onEnd).toHaveBeenCalledTimes(1);
     } finally {
       await server.ensureClose();
     }

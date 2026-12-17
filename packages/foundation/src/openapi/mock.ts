@@ -3,6 +3,7 @@ import type { OpenApiDocument, Operation } from "./parser.ts";
 import { createOpenApiRefResolver, resolveObjectReference } from "./parser.ts";
 import {
   defaultResponseStatus,
+  isJsonMediaType,
   selectResponse,
   selectResponseContent,
   streamingFeature,
@@ -85,7 +86,8 @@ function prepareMockResponse(
   const resolveRef = operation.resolveRef ?? createOpenApiRefResolver(document);
   const schemaOptions = { ...options, version: operation.version, baseUri: operation.baseUri };
   const convert = createOpenApiSchemaConverter({ ...schemaOptions, resolveRef, mode: "response" });
-  const { entry, mediaType: contentType } = mediaType;
+  const { entry } = mediaType;
+  const contentType = concreteMockContentType(mediaType.mediaType);
   const validator = entry.schema === undefined ? undefined : convert(entry.schema);
   const preferExamples = preference === "examples";
   const sampler = validator
@@ -95,18 +97,37 @@ function prepareMockResponse(
       })
     : undefined;
 
+  function responseFor(example: MockExample): MockResponse {
+    const serialized =
+      example.serialized ?? serializeMock(example.mock, contentType, entry.encoding);
+    return {
+      status: statusCode,
+      contentType,
+      mock: example.mock,
+      ...(serialized !== undefined ? { serialized } : {}),
+    };
+  }
+
   function findExample(): MockResponse | null {
     for (const example of responseExamples(
       entry,
       resolveRef,
       operation.version === "3.2" ? normalizeMediaType(contentType) : undefined,
     )) {
-      if (!validator || validator.safeParse(example.mock).success) {
-        return { status: statusCode, contentType, ...example };
+      if (validator && !validator.safeParse(example.mock).success) continue;
+      try {
+        return responseFor(example);
+      } catch {
+        // Another example may provide a supported wire representation.
       }
     }
     const hint = sampler?.example();
-    return hint === undefined ? null : { status: statusCode, contentType, mock: hint };
+    if (hint === undefined) return null;
+    try {
+      return responseFor({ mock: hint });
+    } catch {
+      return null;
+    }
   }
 
   let example: MockResponse | null | undefined;
@@ -115,7 +136,7 @@ function prepareMockResponse(
     return example;
   }
 
-  if (!sampler) return () => getExample() ?? { status: statusCode, contentType, mock: {} };
+  if (!sampler) return () => getExample() ?? responseFor({ mock: {} });
 
   return (params) => {
     if (preferExamples) {
@@ -123,13 +144,58 @@ function prepareMockResponse(
       if (example) return example;
     }
     try {
-      return { status: statusCode, contentType, mock: sampler.sample(params) };
+      return responseFor({ mock: sampler.sample(params) });
     } catch (error) {
       const example = getExample();
       if (example) return example;
       throw error;
     }
   };
+}
+
+function concreteMockContentType(mediaType: string): string {
+  const normalized = normalizeMediaType(mediaType);
+  if (normalized === "*/*" || normalized === "application/*") return "application/json";
+  if (normalized === "text/*") return "text/plain";
+  if (!normalized || normalized.includes("*")) {
+    throw new Error(`No supported concrete mock response type for ${mediaType}`);
+  }
+  return mediaType;
+}
+
+function serializeMock(
+  value: unknown,
+  contentType: string,
+  encoding?: Record<string, { explode?: boolean; style?: string }>,
+): string | undefined {
+  if (isJsonMediaType(contentType)) return undefined;
+  if (normalizeMediaType(contentType) === "application/x-www-form-urlencoded") {
+    if (!value || typeof value !== "object" || Array.isArray(value) || Buffer.isBuffer(value)) {
+      throw new Error("Form response mocks require an object or a serialized example");
+    }
+    const form = new URLSearchParams();
+    for (const [name, field] of Object.entries(value)) {
+      const values = (Array.isArray(field) ? field : [field]).map((item) => {
+        if (item === null) return "";
+        if (typeof item === "string" || typeof item === "number" || typeof item === "boolean")
+          return String(item);
+        throw new Error(`Cannot form-encode response field ${name}; use a serialized example`);
+      });
+      const rule = encoding?.[name];
+      if (rule?.style && rule.style !== "form") {
+        throw new Error(
+          `Unsupported form encoding style for response field ${name}: ${rule.style}`,
+        );
+      }
+      if (rule?.explode === false) form.append(name, values.join(","));
+      else for (const item of values) form.append(name, item);
+    }
+    return form.toString();
+  }
+  if (typeof value === "string" || Buffer.isBuffer(value)) return undefined;
+  if (value === null || typeof value === "number" || typeof value === "boolean")
+    return String(value);
+  throw new Error(`Cannot serialize mock response as ${contentType}; use a serialized example`);
 }
 
 function* responseExamples(
@@ -147,7 +213,7 @@ function* responseExamples(
       typeof resolved.serializedValue === "string"
     ) {
       const serialized = resolved.serializedValue;
-      if (mediaType === "application/json" || mediaType.endsWith("+json")) {
+      if (isJsonMediaType(mediaType)) {
         try {
           yield { mock: JSON.parse(serialized), serialized };
         } catch {

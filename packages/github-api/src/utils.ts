@@ -8,6 +8,10 @@ const schemaDefaults = [
 ] as const;
 export type SchemaFile = (typeof schemaDefaults)[number];
 
+export function blobBytes(blob: { content: string; encoding: "base64" | "string" }): Buffer {
+  return Buffer.from(blob.content, blob.encoding === "base64" ? "base64" : "utf8");
+}
+
 export function getSchema(schemaFile: SchemaFile | string) {
   let root = path.join(import.meta.dirname, "..");
 

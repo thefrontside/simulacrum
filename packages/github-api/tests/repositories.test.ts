@@ -75,6 +75,50 @@ describe.sequential("GET repo endpoints", () => {
     });
   });
 
+  it("serves a user-owned repo and keeps blob SHA and file path lookups distinct", async ({
+    onTestFinished,
+  }) => {
+    const location = { owner: "solo", repo: "sample" };
+    const { port, ensureClose } = await simulation({
+      initialState: {
+        users: [{ id: 42, login: "solo", organizations: [] }],
+        organizations: [],
+        repositories: [{ owner: location.owner, name: location.repo }],
+        branches: [],
+        blobs: [
+          { ...location, path: "abc", sha: "xyz", content: "first" },
+          { ...location, sha: "abc", content: "second" },
+          { ...location, path: "note.txt", content: "aGVs\nbG8K", encoding: "base64" },
+        ],
+      },
+    }).listen(0);
+    onTestFinished(ensureClose);
+    const root = `http://localhost:${port}/repos/${location.owner}/${location.repo}`;
+    const get = (endpoint: string) => fetch(root + endpoint);
+
+    const status = await get("/commits/main/status");
+    expect(status.status).toBe(200);
+    expect(await status.json()).toMatchObject({
+      repository: { owner: { login: "solo", id: 42, type: "User" } },
+    });
+    expect(await (await get("/contents/abc")).json()).toMatchObject({ path: "abc", sha: "xyz" });
+    expect(await (await get("/git/blobs/abc")).json()).toMatchObject({
+      sha: "abc",
+      content: "c2Vjb25k",
+    });
+    expect((await get("/contents/xyz")).status).toBe(404);
+
+    const contents = await get("/contents/note.txt");
+    const sha = "ce013625030ba8dba906f756967f9e9ca394464a";
+    expect(contents.status).toBe(200);
+    const file = await contents.json();
+    expect(file).toMatchObject({ sha, size: 6, git_url: `${root}/git/blobs/${sha}` });
+    expect(await (await fetch(file.git_url)).json()).toMatchObject({ sha, size: 6 });
+    expect(await (await get("/git/trees/main")).json()).toMatchObject({
+      tree: expect.arrayContaining([expect.objectContaining({ path: "note.txt", sha, size: 6 })]),
+    });
+  });
+
   it.each(["contents/missing", "git/blobs/missing", "git/trees/main", "commits/main/status"])(
     "explains missing fixtures for %s",
     async (path) => {

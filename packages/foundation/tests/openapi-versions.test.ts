@@ -301,11 +301,14 @@ test("warns for unsupported case-sensitive methods and diagnoses conflicting par
   try {
     const spec = await parseOpenApiSpec({
       openapi: "3.2.0",
-      paths: { "/items": { additionalOperations: { report: {}, CustomVerb: {}, REPORT: {} } } },
+      paths: {
+        "/items": { additionalOperations: { report: {}, Get: {}, CustomVerb: {}, REPORT: {} } },
+      },
     });
     expect(spec.version).toBe("3.2");
     expect([...spec.routes.keys()]).toEqual(["REPORT:/items"]);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("report /items"));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("Get /items"));
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("CustomVerb /items"));
   } finally {
     warn.mockRestore();
@@ -322,6 +325,107 @@ test("warns for unsupported case-sensitive methods and diagnoses conflicting par
       components: document32.components,
     }),
   ).rejects.toThrow(/GET \/items.*querystring.*query/);
+  await expect(
+    parseOpenApiSpec({
+      openapi: "3.2.0",
+      paths: { "/items": { additionalOperations: { GET: {} } } },
+    }),
+  ).rejects.toThrow(/must declare GET using the fixed operation field/);
+});
+
+test("keeps referenced path fields and uses the first declaration of a trailing-slash alias", async ({
+  onTestFinished,
+}) => {
+  const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+  onTestFinished(() => warning.mockRestore());
+  const server = await createFoundationSimulationServer({
+    openapi: [
+      {
+        document: {
+          openapi: "3.2.1",
+          info,
+          components: {
+            pathItems: { Items: { get: { operationId: "list", responses: { 200: {} } } } },
+          },
+          paths: {
+            "/items": {
+              $ref: "#/components/pathItems/Items",
+              post: { operationId: "add", responses: { 201: {} } },
+            },
+            "/items/": { get: { operationId: "slash", responses: { 202: {} } } },
+          },
+        },
+        handlers: () => ({
+          list: () => ({ status: 200, json: { operation: "list" } }),
+          add: () => ({ status: 201, json: { operation: "add" } }),
+          slash: () => ({ status: 202, json: { operation: "slash" } }),
+        }),
+      },
+    ],
+  })().listen(0);
+  onTestFinished(() => server.ensureClose());
+  const base = `http://127.0.0.1:${server.port}`;
+  for (const path of ["/items", "/items/"]) {
+    expect(await (await fetch(base + path)).json()).toEqual({ operation: "list" });
+    expect((await fetch(base + path, { method: "POST" })).status).toBe(201);
+  }
+  const inventory = await (await fetch(base + "/_simulation/info")).json();
+  expect(inventory).toMatchObject({
+    routes: [
+      { path: "/items", operationId: "list" },
+      { path: "/items", operationId: "add" },
+    ],
+  });
+  expect(warning).toHaveBeenCalledWith(expect.stringContaining("Skipping duplicate GET /items/"));
+});
+
+test("sends form mocks and uses concrete media types for response ranges", async ({
+  onTestFinished,
+}) => {
+  const schema = { const: { count: 7, words: ["a b", "+"] } } as const;
+  const server = await createFoundationSimulationServer({
+    openapi: [
+      {
+        document: {
+          openapi: "3.2.1",
+          info,
+          paths: {
+            "/form": {
+              get: {
+                responses: {
+                  200: {
+                    content: {
+                      "application/x-www-form-urlencoded": {
+                        schema,
+                        examples: { form: { dataValue: schema.const } },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            "/range": { get: { responses: { 200: { content: { "application/*": { schema } } } } } },
+            "/unsupported": { get: { responses: { 200: { content: { "image/*": { schema } } } } } },
+          },
+        },
+        handlers: () => ({}),
+        additionalOptions: { responseForUnhandledRoutes: "examples" },
+      },
+    ],
+  })().listen(0);
+  onTestFinished(() => server.ensureClose());
+  const base = `http://127.0.0.1:${server.port}`;
+  const form = await fetch(base + "/form");
+  expect(form.headers.get("content-type")).toContain("application/x-www-form-urlencoded");
+  expect(await form.text()).toBe("count=7&words=a+b&words=%2B");
+  const json = await fetch(base + "/range");
+  expect(json.headers.get("content-type")).toContain("application/json");
+  expect(await json.json()).toEqual(schema.const);
+  const unsupported = await fetch(base + "/unsupported");
+  expect(unsupported.status).toBe(500);
+  expect(await unsupported.json()).toMatchObject({
+    error: expect.stringContaining("No supported concrete mock response type for image/*"),
+  });
 });
 
 test("diagnoses unsupported item schemas while allowing custom streaming responses", async ({

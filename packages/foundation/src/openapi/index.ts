@@ -27,8 +27,10 @@ export type { ParsedOpenApiSpec, Operation, RouteInfo } from "./parser.ts";
 import { z } from "zod";
 import { openApiSchemaToZod } from "./schema.ts";
 import type { SchemaOptions } from "./schema.ts";
+import { parseInSequence } from "./schema-logic.ts";
 import { resolveObjectReference, type Operation } from "./parser.ts";
 import {
+  isJsonMediaType,
   selectContent,
   normalizeMediaType,
   warnForStreaming,
@@ -298,10 +300,24 @@ function consumesQueryKey(parameter: any, name: string): boolean {
 }
 
 function openParameterSchema(parameter: any, options: SchemaOptions): ZodTypeAny {
-  const schema = parameter.content
-    ? selectContent(parameter.content, undefined)?.entry?.schema
-    : parameter.schema;
-  return openApiSchemaToZod(schema ?? true, options);
+  if (!parameter.content) return openApiSchemaToZod(parameter.schema ?? true, options);
+  const selected = selectContent(parameter.content, undefined);
+  const schema = selected?.entry.schema ?? true;
+  if (!isJsonMediaType(selected?.mediaType)) return openApiSchemaToZod(schema, options);
+
+  const decode = z.any().transform((value, ctx) => {
+    if (value === undefined) return value;
+    if (typeof value === "string") {
+      try {
+        return JSON.parse(value);
+      } catch {
+        // The input must be valid JSON before the schema is checked.
+      }
+    }
+    ctx.addIssue({ code: "custom", input: undefined, message: "Invalid JSON parameter" });
+    return z.NEVER;
+  });
+  return parseInSequence([decode, openApiSchemaToZod(schema, { ...options, coerce: false })]);
 }
 
 function requestBodySchema(operation: Operation): {
@@ -381,10 +397,7 @@ function readParameterValue(
   const name = parameterName(parameter);
   const style = parameter.style ?? defaultStyle(parameter.in);
   const explode = parameter.explode ?? style === "form";
-  if (parameter.content) {
-    const raw = source[name];
-    return parseContentValue(raw, selectContent(parameter.content, undefined)?.mediaType);
-  }
+  if (parameter.content) return source[name];
   const schema = parameter.schema;
   let raw = source[name];
   if (typeof raw === "string") {
@@ -493,18 +506,6 @@ function parseObject(
   return result;
 }
 
-function parseContentValue(value: unknown, mediaType: string | undefined): unknown {
-  if (typeof value !== "string") return value;
-  if (mediaType?.toLowerCase().includes("json")) {
-    try {
-      return JSON.parse(value);
-    } catch {
-      return value;
-    }
-  }
-  return value;
-}
-
 function parseMultipart(
   value: Buffer,
   contentType: string | undefined,
@@ -514,19 +515,17 @@ function parseMultipart(
   const objectSchema = resolveObjectReference(schema, resolveRef) as
     | Record<string, any>
     | undefined;
-  const boundary =
-    contentType?.match(/boundary=(?:"([^"]+)"|([^;]+))/i)?.[1] ??
-    contentType?.match(/boundary=(?:"([^"]+)"|([^;]+))/i)?.[2];
+  const match = contentType?.match(/(?:^|;)\s*boundary\s*=\s*(?:"([^"]+)"|([^;]+))/i);
+  const boundary = match?.[1] ?? match?.[2]?.trim();
   if (!boundary) return {};
 
-  const result: Record<string, unknown> = {};
-  const delimiter = Buffer.from(`--${boundary}`);
-  for (const part of splitBuffer(value, delimiter)) {
+  const result: Record<string, unknown> = Object.create(null);
+  for (const part of multipartParts(value, boundary)) {
     const start = part.indexOf(Buffer.from("\r\n\r\n"));
     if (start < 0) continue;
 
     const headers = part.subarray(0, start).toString("utf8");
-    const body = part.subarray(start + 4).subarray(0, -2);
+    const body = part.subarray(start + 4);
     const name = headers.match(/name="([^"]+)"/i)?.[1];
     if (!name) continue;
     const filename = headers.match(/filename="([^"]*)"/i)?.[1];
@@ -546,19 +545,32 @@ function parseMultipart(
   return result;
 }
 
-function splitBuffer(value: Buffer, delimiter: Buffer): Buffer[] {
-  const parts: Buffer[] = [];
-  let start = 0;
-  while (start <= value.length) {
-    const end = value.indexOf(delimiter, start);
-    if (end < 0) {
-      parts.push(value.subarray(start));
-      break;
+function* multipartParts(value: Buffer, boundary: string): Generator<Buffer> {
+  const delimiter = Buffer.from(`--${boundary}`);
+  const lineBreak = Buffer.from("\r\n");
+  const closingMarker = Buffer.from("--");
+  let partStart: number | undefined;
+  for (
+    let offset = value.indexOf(delimiter);
+    offset !== -1;
+    offset = value.indexOf(delimiter, offset + delimiter.length)
+  ) {
+    if (offset !== 0 && !value.subarray(offset - 2, offset).equals(lineBreak)) continue;
+
+    let end = offset + delimiter.length;
+    const closing = value.subarray(end, end + 2).equals(closingMarker);
+    if (closing) end += closingMarker.length;
+    while (value[end] === 0x20 || value[end] === 0x09) end++;
+    if (!(closing && end === value.length) && !value.subarray(end, end + 2).equals(lineBreak))
+      continue;
+
+    // The CRLF before the boundary belongs to the delimiter, not the file.
+    if (partStart !== undefined && offset >= partStart + 2) {
+      yield value.subarray(partStart, offset - 2);
     }
-    if (end > start) parts.push(value.subarray(start, end));
-    start = end + delimiter.length;
+    if (closing) return;
+    partStart = end + lineBreak.length;
   }
-  return parts;
 }
 
 function isParameter(value: any): boolean {

@@ -103,18 +103,27 @@ const handlers =
       // GET /repos/{owner}/{repo}/commits/{ref}/status
       "repos/get-combined-status-for-ref": async (parsed, request, response) => {
         const { owner, repo, ref } = parsed.params;
-        const repository = simulationStore.selectors
-          .allReposWithOrgs(simulationStore.store.getState(), owner)
-          ?.find((entry) => entry.name === repo);
+        const state = simulationStore.store.getState();
+        const { repositories, organizations, users } = simulationStore.schema;
+        const repository = repositories
+          .selectTableAsList(state)
+          .find((entry) => entry.owner === owner && entry.name === repo);
         if (!repository)
           return response.status(404).json({ message: "Repository fixture does not exist" });
-        const commitUrl = `${request.protocol}://${request.headers.host}/repos/${owner}/${repo}/commits/${ref}`;
+        const organization = organizations.selectTable(state)[owner];
+        const user = users.selectTable(state)[owner];
+        const host = `${request.protocol}://${request.headers.host}`;
+        const ownerFixture = organization ?? (user && publicUser(user, host));
+        if (!ownerFixture)
+          return response.status(404).json({ message: "Repository owner fixture does not exist" });
+        const { name: _name, email: _email, ...account } = ownerFixture;
+        const commitUrl = `${host}/repos/${owner}/${repo}/commits/${ref}`;
         return response.status(200).json({
           state: "success",
           statuses: [],
           sha: ref,
           total_count: 0,
-          repository,
+          repository: { ...repository, owner: account },
           commit_url: commitUrl,
           url: `${commitUrl}/status`,
         });
@@ -127,6 +136,7 @@ const handlers =
           owner,
           repo,
           path,
+          "path",
         );
         if (!blob) return response.status(404).json({ message: "File fixture does not exist" });
         return response.json(fileContents(blob, `${request.protocol}://${request.headers.host}`));
@@ -139,6 +149,7 @@ const handlers =
           owner,
           repo,
           file_sha,
+          "sha",
         );
         if (!blob) return response.status(404).json({ message: "Blob fixture does not exist" });
         return response.json(blobAsBase64(blob, `${request.protocol}://${request.headers.host}`));

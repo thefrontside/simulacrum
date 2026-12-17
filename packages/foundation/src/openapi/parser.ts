@@ -127,27 +127,30 @@ export async function parseOpenApiSpec(
   const root = apiRoot.replace(/\/+$/, "");
 
   for (const [path, rawPathItem] of Object.entries(source.paths)) {
-    const pathItem = resolveObjectReference(rawPathItem, resolveRef);
-    if (!pathItem) continue;
+    const pathItem = resolvePathItem(rawPathItem, resolveRef);
 
     const pathParameterAliases: Record<string, string> = {};
-    const template = `${root}${path}`;
+    const declaredPath = `${root}${path}`;
+    const template = normalizeOpenApiPath(declaredPath);
     const fullPath = openApiPathToExpressPath(template, pathParameterAliases);
-    const pathItemRecord =
-      pathItem && typeof pathItem === "object" ? (pathItem as Record<string, unknown>) : {};
 
-    for (const [method, rawOperation] of operationsForPath(pathItemRecord, version, template)) {
+    for (const [method, rawOperation] of operationsForPath(pathItem, version, declaredPath)) {
       const operation = resolveObjectReference(rawOperation, resolveRef) as Record<string, any>;
       if (!operation) continue;
+      const routeKey = `${method}:${fullPath}`;
+      if (routes.has(routeKey)) {
+        console.warn(
+          `[OpenAPI] Skipping duplicate ${method.toUpperCase()} ${declaredPath}; dispatch already uses ${template}`,
+        );
+        continue;
+      }
       if (version === "3.0" && operation.responses === undefined) {
         console.warn(
           `[OpenAPI] ${method.toUpperCase()} ${template} is missing responses required by OpenAPI 3.0`,
         );
       }
 
-      const pathItemParams = Array.isArray(pathItemRecord.parameters)
-        ? pathItemRecord.parameters
-        : [];
+      const pathItemParams = Array.isArray(pathItem.parameters) ? pathItem.parameters : [];
       const opParams = operation.parameters ?? [];
       const parameters = new Map<string, Record<string, any>>();
       for (const entry of [...pathItemParams, ...opParams]) {
@@ -161,7 +164,6 @@ export async function parseOpenApiSpec(
       const normalizedParameters = [...parameters.values()];
       if (version === "3.2") validateQuerystring(normalizedParameters, method, template);
 
-      const routeKey = `${method}:${fullPath}`;
       const op: Operation = {
         ...(version === "3.2" ? operation : {}),
         version,
@@ -191,6 +193,28 @@ export async function parseOpenApiSpec(
   }
 
   return { document: source, version, routes };
+}
+
+export function normalizeOpenApiPath(path: string): string {
+  return path.replace(/\/+$/, "") || "/";
+}
+
+function resolvePathItem(value: unknown, resolveRef: (ref: string) => unknown) {
+  if (!value || typeof value !== "object") return {};
+  if (!isRef(value)) return value as Record<string, unknown>;
+
+  const seen = new Set<string>();
+  let fields: Record<string, unknown> = {};
+  // Overlapping fields are undefined by OpenAPI. Keep the nearest declaration.
+  while (value && typeof value === "object") {
+    if (!isRef(value)) return { ...value, ...fields };
+    const { $ref, ...local } = value as Record<string, unknown> & { $ref: string };
+    fields = { ...local, ...fields };
+    if (seen.has($ref)) break;
+    seen.add($ref);
+    value = resolveRef($ref);
+  }
+  return fields;
 }
 
 export function openApiPathToExpressPath(

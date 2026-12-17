@@ -1,10 +1,11 @@
 import type { GitHubBlob, GitHubUser } from "../store/entities.ts";
+import { blobBytes } from "../utils.ts";
 
 function blobMetadata(blob: GitHubBlob, host: string) {
   return {
     url: `${host}/repos/${blob.owner}/${blob.repo}/git/blobs/${blob.sha}`,
     sha: blob.sha,
-    size: Buffer.byteLength(blob.content, blob.encoding === "base64" ? "base64" : "utf8"),
+    size: blob.encoding === "base64" ? blobBytes(blob).length : Buffer.byteLength(blob.content),
   };
 }
 
