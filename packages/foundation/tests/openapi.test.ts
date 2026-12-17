@@ -195,20 +195,65 @@ describe("OpenAPI request and schema support", () => {
     expect(generated.tags).toHaveLength(2);
 
     const example = { ...generated, name: "Documented Example" };
-    const withExample = mockResponseForOperation(
-      {
-        ...operation,
-        responses: {
-          "200": {
-            description: "Example response",
-            content: { "application/json": { schema, example } },
+    const exampleOperation = {
+      ...operation,
+      responses: {
+        "200": {
+          description: "Example response",
+          content: {
+            "application/json": {
+              schema: {
+                ...schema,
+                example,
+                properties: {
+                  ...schema.properties,
+                  name: { ...schema.properties.name, example: example.name },
+                },
+              },
+              example,
+            },
           },
         },
       },
-      document,
-      200,
-    );
+    };
+    const withoutPreference = mockResponseForOperation(exampleOperation, document).mock;
+    expect(withoutPreference).not.toHaveProperty("name", example.name);
+    expect(openApiSchemaToZod(schema).safeParse(withoutPreference).success).toBe(true);
+    const withExample = mockResponseForOperation(exampleOperation, document, 200, {
+      responseForUnhandledRoutes: "examples",
+    });
     expect(withExample.mock).toBe(example);
+  });
+
+  test("uses documented responses when generation fails and rejects invalid examples", () => {
+    const document = {
+      openapi: "3.1.0",
+      info: { title: "Mock fallback", version: "1" },
+      paths: {},
+    };
+    const fixture = vi.fn((value: string) => value === "Fallback fixture");
+    const formatValidators = { fixture };
+    const operation: Operation = {
+      operationId: "mockFallback",
+      method: "get",
+      path: "/fallback",
+      parameters: [],
+      responses: {
+        200: {
+          description: "Fallback",
+          content: {
+            "application/json": {
+              example: "Invalid fixture",
+              schema: { type: "string", format: "fixture", example: "Fallback fixture" },
+            },
+          },
+        },
+      },
+    };
+    const response = mockResponseForOperation(operation, document, 200, { formatValidators });
+    expect(response.mock).toBe("Fallback fixture");
+    expect(fixture.mock.calls[0]).not.toEqual(["Fallback fixture"]);
+    expect(fixture).toHaveBeenLastCalledWith("Fallback fixture");
   });
 
   test("honors generated array minimums and reports impossible mock schemas", () => {
@@ -425,7 +470,10 @@ describe("OpenAPI request and schema support", () => {
       },
     };
 
-    expect(mockResponseForOperation(operation, document).mock).toBe("group-documented");
+    expect(
+      mockResponseForOperation(operation, document, 200, { responseForUnhandledRoutes: "examples" })
+        .mock,
+    ).toBe("group-documented");
   });
 
   test("finds valid union choices and generates nullable UUIDs that also match a pattern", () => {
@@ -519,7 +567,10 @@ describe("OpenAPI request and schema support", () => {
         {
           document,
           handlers: () => ({}),
-          additionalOptions: { formatValidators: { group: validateGroup } },
+          additionalOptions: {
+            responseForUnhandledRoutes: "examples",
+            formatValidators: { group: validateGroup },
+          },
         },
       ],
     })().listen(0);
@@ -2277,6 +2328,7 @@ describe("OpenAPI request and schema support", () => {
               },
             },
           } as any,
+          additionalOptions: { responseForUnhandledRoutes: "examples" },
           handlers: () => ({
             endResponse: (_parsed, _request, response) => {
               response

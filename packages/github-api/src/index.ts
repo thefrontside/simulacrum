@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import {
   createFoundationSimulationServer,
   type OpenApiHandlersFor,
+  type OpenApiUnhandledResponsePreference,
   type OpenApiStartupGenerateTypesOptions,
   type SimulationHandlers,
   type FoundationSimulatorWithTypeGeneration,
@@ -42,8 +43,8 @@ export type GitHubSimulatorArgs<RestDocument = unknown> = Partial<ModelOf<typeof
   initialState?: GitHubInitialStore;
   apiUrl?: string;
   apiSchema?: SchemaFile | string;
+  responseForUnhandledRoutes?: OpenApiUnhandledResponsePreference;
   generateTypes?: OpenApiStartupGenerateTypesOptions;
-  strictSchemas?: boolean;
   extend?: {
     extendStore?: GitHubExtendStoreInput;
     openapiHandlers?: (
@@ -88,7 +89,7 @@ export const simulation = <RestDocument = unknown>(
       args?.apiSchema ?? "api.github.com.json",
       args?.extend?.openapiHandlers,
       args?.generateTypes,
-      args?.strictSchemas,
+      args?.responseForUnhandledRoutes,
     ),
   })();
 };

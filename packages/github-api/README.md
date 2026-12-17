@@ -26,7 +26,7 @@ const app = new App({
 });
 ```
 
-It is built on `@simulaction/foundation-simulator` where we can pull in the GH OpenAPI spec and use their embedded examples to build upon. Every REST endpoint will be handled will return some response.
+REST operations without custom handlers generate mock responses from the bundled GitHub OpenAPI schema by default. Call `simulation({ responseForUnhandledRoutes: "examples" })` to prefer validated GitHub examples and generate a response when no valid example is available.
 
 For a list of all handled routes and a simple logger while running the simulator, visit the `/_simulation` route in your browser.
 

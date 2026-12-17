@@ -24,6 +24,7 @@ import {
   defaultResponseStatus,
 } from "./openapi/index.ts";
 import type { GenerateOpenApiTypesOptions } from "./openapi/index.ts";
+import type { OpenApiUnhandledResponsePreference } from "./openapi/mock.ts";
 import { warnForStreaming } from "./openapi/response.ts";
 import { openApiSchemaToZod } from "./openapi/schema.ts";
 import type { OpenApiFormatValidators } from "./openapi/schema.ts";
@@ -44,6 +45,7 @@ export type {
   OpenApiSchemaType,
 } from "./openapi/static-types.ts";
 export type { OpenApiFormatValidator, OpenApiFormatValidators } from "./openapi/schema.ts";
+export type { OpenApiUnhandledResponsePreference } from "./openapi/mock.ts";
 export type { OpenApi32Document, OpenApiVersion } from "./openapi/document.ts";
 export type { ParsedRequestData } from "./openapi/index.ts";
 import { isExpressMethod } from "./methods.ts";
@@ -277,6 +279,7 @@ export function createFoundationSimulationServer<
     ) => HandlerEntries<SimulationHandlerFunctions>;
     apiRoot?: string;
     additionalOptions?: {
+      responseForUnhandledRoutes?: OpenApiUnhandledResponsePreference;
       strictSchemas?: boolean;
       formatValidators?: OpenApiFormatValidators;
       readOnlyInRequests?: "ignore" | "reject";

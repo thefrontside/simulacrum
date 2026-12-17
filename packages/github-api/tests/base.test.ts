@@ -41,4 +41,20 @@ describe.sequential("GET user endpoints", () => {
     expect(html).toContain("/_simulation/info");
     expect(html).toContain('href="/_simulation/GET/login/oauth/authorize"');
   });
+
+  it("generates automatic responses by default and can prefer bundled examples", async () => {
+    const exampleClient = await simulation({ responseForUnhandledRoutes: "examples" }).listen(0);
+    try {
+      const example = await fetch(`http://localhost:${exampleClient.port}/zen`);
+      expect(example.status).toBe(200);
+      expect(await example.text()).toBe("Responsive is better than fast");
+
+      const generated = await fetch(`${url}/zen`);
+      expect(generated.status).toBe(200);
+      expect(generated.headers.get("content-type")).toContain("text/plain");
+      expect(await generated.text()).not.toBe("Responsive is better than fast");
+    } finally {
+      await exampleClient.ensureClose();
+    }
+  });
 });

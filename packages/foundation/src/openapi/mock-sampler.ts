@@ -44,8 +44,8 @@ export function createSchemaSampler(
   schema: unknown,
   resolveRef: SamplingContext["resolveRef"],
   convert: SamplingContext["convert"],
-  options: MockSchemaOptions,
-): (params: PathParams) => unknown {
+  options: MockSchemaOptions & { useExamplesAndDefaults: boolean },
+) {
   const validator = convert(schema);
 
   const context: SamplingContext = {
@@ -58,15 +58,11 @@ export function createSchemaSampler(
     resolveRef,
     depth: 0,
     refs: new Set(),
-    useExamplesAndDefaults: true,
+    useExamplesAndDefaults: options.useExamplesAndDefaults,
   };
-  if (schema && typeof schema === "object") {
-    const hint = validatedHint(schema, context);
-    if (hint !== undefined) return () => hint;
-  }
 
   const samples = new Map<string, { value: unknown } | Error>();
-  return (params) => {
+  function sample(params: PathParams) {
     const key = JSON.stringify(
       Object.keys(params)
         .sort()
@@ -85,6 +81,12 @@ export function createSchemaSampler(
     }
     if (sample instanceof Error) throw sample;
     return sample.value;
+  }
+
+  return {
+    example: () =>
+      schema && typeof schema === "object" ? validatedHint(schema, context) : undefined,
+    sample,
   };
 }
 
@@ -101,7 +103,7 @@ function generateValidatedSample(
       {
         ...context,
         personNames: attempt < maxMockAttempts - 1 ? personNames : {},
-        useExamplesAndDefaults: attempt === 0,
+        useExamplesAndDefaults: context.useExamplesAndDefaults && attempt === 0,
       },
       false,
     );

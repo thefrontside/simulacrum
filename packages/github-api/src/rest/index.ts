@@ -1,4 +1,5 @@
 import type {
+  OpenApiUnhandledResponsePreference,
   OpenApiStartupGenerateTypesOptions,
   SimulationHandlers,
 } from "@simulacrum/foundation-simulator";
@@ -198,17 +199,17 @@ export const openapi = (
   apiSchema: SchemaFile | string,
   openapiHandlers: ((simulationStore: ExtendedSimulationStore) => SimulationHandlers) | undefined,
   generateTypes: OpenApiStartupGenerateTypesOptions | undefined,
-  strictSchemas: boolean | undefined,
+  responseForUnhandledRoutes: OpenApiUnhandledResponsePreference | undefined,
 ) => [
   {
     document: getSchema(apiSchema),
     handlers: handlers(initialState, openapiHandlers),
     apiRoot,
-    ...(generateTypes || strictSchemas
+    ...(generateTypes || responseForUnhandledRoutes
       ? {
           additionalOptions: {
             ...(generateTypes ? { generateTypes } : {}),
-            ...(strictSchemas ? { strictSchemas: true } : {}),
+            ...(responseForUnhandledRoutes ? { responseForUnhandledRoutes } : {}),
           },
         }
       : {}),

@@ -63,7 +63,12 @@ test("routes three OpenAPI versions with independent validation and mock default
         },
         validate: ({ body }) => ({ status: 200, json: body }),
       };
-      return { document: document as Document, apiRoot: "/v" + openapi, handlers: () => handlers };
+      return {
+        document: document as Document,
+        apiRoot: "/v" + openapi,
+        handlers: () => handlers,
+        additionalOptions: { responseForUnhandledRoutes: "examples" as const },
+      };
     }),
   })().listen(0);
   onTestFinished(() => server.ensureClose());
@@ -207,7 +212,13 @@ test("dispatches 3.2 methods and exposes the operation, tags and original docume
     form: ({ query }) => ({ status: 200, json: query.filters }),
   };
   const server = await createFoundationSimulationServer({
-    openapi: [{ document: document32, handlers: () => handlers }],
+    openapi: [
+      {
+        document: document32,
+        handlers: () => handlers,
+        additionalOptions: { responseForUnhandledRoutes: "examples" },
+      },
+    ],
   })().listen(0);
   onTestFinished(() => server.ensureClose());
   const base = `http://127.0.0.1:${server.port}`;

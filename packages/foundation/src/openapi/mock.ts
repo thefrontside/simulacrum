@@ -18,27 +18,40 @@ import {
 type MockExample = { mock: unknown; serialized?: string };
 type MockResponse = MockExample & { status: number; contentType?: string };
 type MockResponseBuilder = (params: PathParams) => MockResponse;
+export type OpenApiUnhandledResponsePreference = "generated" | "examples";
+type MockOptions = MockSchemaOptions & {
+  responseForUnhandledRoutes?: OpenApiUnhandledResponsePreference;
+};
 
 export function createMockResponseGenerator() {
   const faker = createMockFaker();
-  const operations = new WeakMap<Operation, Map<number, MockResponseBuilder | Error>>();
+  const operations = new WeakMap<Operation, Map<string, MockResponseBuilder | Error>>();
 
   return (
     operation: Operation,
     document: OpenApiDocument,
     statusCode: number = defaultResponseStatus(operation),
-    options: MockSchemaOptions = {},
+    options: MockOptions = {},
     params: PathParams = {},
   ): MockResponse => {
-    const responses = operations.get(operation) ?? new Map<number, MockResponseBuilder | Error>();
-    let build = responses.get(statusCode);
+    const responseForUnhandledRoutes = options.responseForUnhandledRoutes ?? "generated";
+    const key = `${statusCode}:${responseForUnhandledRoutes}`;
+    const responses = operations.get(operation) ?? new Map<string, MockResponseBuilder | Error>();
+    let build = responses.get(key);
     if (build === undefined) {
       try {
-        build = prepareMockResponse(faker, operation, document, statusCode, options);
+        build = prepareMockResponse(
+          faker,
+          operation,
+          document,
+          statusCode,
+          options,
+          responseForUnhandledRoutes,
+        );
       } catch (error) {
         build = error instanceof Error ? error : new Error(String(error));
       }
-      responses.set(statusCode, build);
+      responses.set(key, build);
       operations.set(operation, responses);
     }
 
@@ -60,6 +73,7 @@ function prepareMockResponse(
   document: OpenApiDocument,
   statusCode: number,
   options: MockSchemaOptions,
+  preference: OpenApiUnhandledResponsePreference,
 ): MockResponseBuilder {
   const mediaType = selectResponseContent(selectResponse(operation, statusCode)?.response);
   if (!mediaType) {
@@ -73,19 +87,49 @@ function prepareMockResponse(
   const convert = createOpenApiSchemaConverter({ ...schemaOptions, resolveRef, mode: "response" });
   const { entry, mediaType: contentType } = mediaType;
   const validator = entry.schema === undefined ? undefined : convert(entry.schema);
-  for (const example of responseExamples(
-    entry,
-    resolveRef,
-    operation.version === "3.2" ? normalizeMediaType(contentType) : undefined,
-  )) {
-    if (!validator || validator.safeParse(example.mock).success) {
-      return () => ({ status: statusCode, contentType, ...example });
-    }
-  }
-  if (!validator) return () => ({ status: statusCode, mock: {}, contentType });
+  const preferExamples = preference === "examples";
+  const sampler = validator
+    ? createSchemaSampler(faker, entry.schema, resolveRef, convert, {
+        ...schemaOptions,
+        useExamplesAndDefaults: preferExamples,
+      })
+    : undefined;
 
-  const sample = createSchemaSampler(faker, entry.schema, resolveRef, convert, schemaOptions);
-  return (params) => ({ status: statusCode, mock: sample(params), contentType });
+  function findExample(): MockResponse | null {
+    for (const example of responseExamples(
+      entry,
+      resolveRef,
+      operation.version === "3.2" ? normalizeMediaType(contentType) : undefined,
+    )) {
+      if (!validator || validator.safeParse(example.mock).success) {
+        return { status: statusCode, contentType, ...example };
+      }
+    }
+    const hint = sampler?.example();
+    return hint === undefined ? null : { status: statusCode, contentType, mock: hint };
+  }
+
+  let example: MockResponse | null | undefined;
+  function getExample() {
+    if (example === undefined) example = findExample();
+    return example;
+  }
+
+  if (!sampler) return () => getExample() ?? { status: statusCode, contentType, mock: {} };
+
+  return (params) => {
+    if (preferExamples) {
+      const example = getExample();
+      if (example) return example;
+    }
+    try {
+      return { status: statusCode, contentType, mock: sampler.sample(params) };
+    } catch (error) {
+      const example = getExample();
+      if (example) return example;
+      throw error;
+    }
+  };
 }
 
 function* responseExamples(
