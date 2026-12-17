@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.1]
+
+### Dependencies
+
+- [`597a67a`](https://github.com/thefrontside/simulacrum/commit/597a67a37bb511efb5e624270f8ae97f336a25af) ([#399](https://github.com/thefrontside/simulacrum/pull/399) by [@jbolda](https://github.com/thefrontside/simulacrum/../../jbolda)) Bump `@bomb.sh/router` from 0.8.1 to 0.8.2.
+
 ## [0.9.0]
 
 ### New Features
