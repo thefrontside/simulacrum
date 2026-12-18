@@ -51,6 +51,8 @@ This is a base simulator which wires together a few libraries to create a founda
 
 The foundation dashboard at `/_simulation` lists routes and recent requests. Foundation also serves it at `/` by default. The machine-readable route inventory is available at `/_simulation/info` by default. Each route includes a detail URL under `/_simulation/<METHOD>/<route-path>` with its I/O contract when available. OpenAPI operation details link to the source document under `/_simulation/specs/<id>`. API responses advertise the inventory with a `Link` header using `rel="describedby"`; the header is exposed to browser clients through CORS.
 
+When several handlers register the same method and path, the inventory keeps one entry and includes a `fallbackCount`. The detail URL shows the first registration at the top level and includes a `fallbacks` array with later registrations and their available contracts in dispatch order. A later registration can respond if preceding handlers call `next()`.
+
 `GET /_simulation/state` returns `{ type: "snapshot", state }` with the full store state, including `state.simulationRoutes` and `state.simulationLogs`. The `/_simulation/events` WebSocket sends the same snapshot on connect and coalesces subsequent state changes into live updates. Custom pages and local tools can use these diagnostics endpoints directly.
 
 OpenAPI 3.0, 3.1, and 3.2 documents can drive routing, request/response validation, and automatic mocks. Security requirements in the document are intentionally not enforced because exposing normally protected data is useful when simulating an API.

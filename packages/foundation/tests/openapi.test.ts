@@ -2403,6 +2403,7 @@ describe("OpenAPI request and schema support", () => {
           document: document({
             "/skip": {
               get: {
+                operationId: "second",
                 responses: {
                   201: {
                     description: "Created",
@@ -2414,14 +2415,49 @@ describe("OpenAPI request and schema support", () => {
           }),
           handlers: () => ({}),
         },
+        {
+          document: document({
+            "/skip/": { get: operation("third", "application/json", "integer") },
+          }),
+          handlers: () => ({}),
+        },
       ],
     })().listen(0);
     try {
       const detail = await fetch(`http://localhost:${server.port}/_simulation/GET/skip`);
       expect(await detail.json()).toMatchObject({
         operationId: "skip",
+        defaultStatus: 200,
+        responseStatuses: [200],
         contract: { documentUrl: "/_simulation/specs/openapi-1" },
+        fallbacks: [
+          {
+            operationId: "second",
+            behavior: "oas-generated",
+            defaultStatus: 201,
+            responseStatuses: [201],
+            contract: {
+              source: "openapi",
+              documentUrl: "/_simulation/specs/openapi-2",
+              responses: { 201: { description: "Created" } },
+            },
+          },
+          {
+            operationId: "third",
+            defaultStatus: 200,
+            contract: { documentUrl: "/_simulation/specs/openapi-3" },
+          },
+        ],
       });
+      const inventory = (await (
+        await fetch(`http://localhost:${server.port}/_simulation/info`)
+      ).json()) as RouteInventory;
+      expect(inventory.routes.filter((route) => route.path === "/skip")).toMatchObject([
+        { operationId: "skip", detailUrl: "/_simulation/GET/skip", fallbackCount: 2 },
+      ]);
+      expect(inventory.routes.find((route) => route.path === "/broken")).not.toHaveProperty(
+        "fallbackCount",
+      );
       const fallback = await fetch(`http://localhost:${server.port}/skip//`);
       expect(fallback.status).toBe(201);
       expect(await fallback.json()).toEqual({ second: true });
@@ -2623,7 +2659,11 @@ describe("OpenAPI request and schema support", () => {
     const server = createFoundationSimulationServer({
       port: 0,
       extendRouter(router) {
-        router.get("/plain", (_req, res) => res.json({ message: "hello" }));
+        router.get(
+          "/plain",
+          (_req, _res, next) => next(),
+          (_req, res) => res.json({ message: "hello" }),
+        );
       },
       routeContracts: {
         "GET:/plain": {
@@ -2672,12 +2712,21 @@ describe("OpenAPI request and schema support", () => {
         detailUrl: "/_simulation/GET/plain",
         behavior: "handler-backed",
         responseStatuses: [200],
+        fallbackCount: 1,
       });
       expect(route).not.toHaveProperty("operationId");
 
       const detail = (await (await fetch(`${baseUrl}${route.detailUrl}`)).json()) as {
         contract: unknown;
+        fallbacks: unknown;
       };
+      expect(detail.fallbacks).toMatchObject([
+        {
+          operationId: "shadowed",
+          responseStatuses: [202],
+          contract: { source: "openapi", documentUrl: "/_simulation/specs/openapi-1" },
+        },
+      ]);
       expect(detail.contract).toMatchObject({
         source: "zod",
         request: {
