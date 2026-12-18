@@ -8,6 +8,13 @@ type Validator = z.ZodType;
 export class SchemaEvaluation {
   private readonly evaluators = new WeakMap<Validator, Validator>();
   private evaluated: Set<string> | undefined;
+  private checking:
+    | {
+        value: unknown;
+        input: unknown;
+        originals: WeakMap<object, unknown>;
+      }
+    | undefined;
 
   get tracking() {
     return this.evaluated !== undefined;
@@ -32,14 +39,39 @@ export class SchemaEvaluation {
     return (annotated ?? schema).safeParse(value);
   }
 
-  parseWithoutCoverage(schema: Validator, value: unknown) {
-    const previous = this.evaluated;
-    this.evaluated = undefined;
-    try {
-      return schema.safeParse(value);
-    } finally {
-      this.evaluated = previous;
+  recheck(schema: Validator, value: unknown, input: unknown, collectCoverage = false) {
+    const original = this.submitted(input);
+    const previousCoverage = this.evaluated;
+    const previousCheck = this.checking;
+    const originals = new WeakMap<object, unknown>();
+    function remember(candidate: unknown, submitted: unknown) {
+      if (!candidate || typeof candidate !== "object" || originals.has(candidate)) return;
+      originals.set(candidate, submitted);
+      if (!submitted || typeof submitted !== "object") return;
+      for (const [key, child] of Object.entries(candidate)) {
+        if (Object.hasOwn(submitted, key)) {
+          remember(child, (submitted as Record<string, unknown>)[key]);
+        }
+      }
     }
+    remember(value, original);
+    this.checking = { value, input: original, originals };
+    this.evaluated = collectCoverage ? previousCoverage : undefined;
+    try {
+      return this.parse(schema, value);
+    } finally {
+      this.evaluated = previousCoverage;
+      this.checking = previousCheck;
+    }
+  }
+
+  submitted(value: unknown): unknown {
+    if (!this.checking) return value;
+    if (Object.is(this.checking.value, value)) return this.checking.input;
+    if (value && typeof value === "object" && this.checking.originals.has(value)) {
+      return this.checking.originals.get(value);
+    }
+    return value;
   }
 
   wrap(

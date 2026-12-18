@@ -128,7 +128,11 @@ type OpenApiObjectType<Schema, Document> = Schema extends {
   ? Simplify<
       RequiredProperties<Properties, RequiredPropertyNames<Schema>, Document> &
         OptionalProperties<Properties, RequiredPropertyNames<Schema>, Document> &
-        AdditionalProperties<Schema, Document>
+        AdditionalProperties<
+          Schema,
+          Document,
+          OpenApiSchemaType<Properties[keyof Properties], Document>
+        >
     >
   : AdditionalProperties<Schema, Document>;
 
@@ -152,14 +156,14 @@ type OptionalProperties<Properties extends AnyRecord, RequiredNames, Document> =
   >;
 };
 
-type AdditionalProperties<Schema, Document> = Schema extends {
+type AdditionalProperties<Schema, Document, Declared = never> = Schema extends {
   additionalProperties: infer Additional;
 }
   ? Additional extends false
     ? unknown
     : Additional extends true
       ? Record<string, unknown>
-      : Record<string, OpenApiSchemaType<Additional, Document>>
+      : Record<string, OpenApiSchemaType<Additional, Document> | Declared>
   : unknown;
 
 export type ResolveJsonPointer<Root, Ref extends string> = Ref extends `#/${infer Path}`
@@ -184,13 +188,32 @@ type ResolvePointerPart<Value, Part extends string> = Value extends AnyRecord
     : unknown
   : unknown;
 
-type DecodePointerPart<Part extends string> = Part extends `${infer Prefix}~1${infer Suffix}`
-  ? DecodePointerPart<`${Prefix}/${Suffix}`>
-  : Part extends `${infer Prefix}~0${infer Suffix}`
-    ? DecodePointerPart<`${Prefix}~${Suffix}`>
-    : Part;
+type DecodePointerPart<
+  Part extends string,
+  Decoded extends string = "",
+> = Part extends `~1${infer Suffix}`
+  ? DecodePointerPart<Suffix, `${Decoded}/`>
+  : Part extends `~0${infer Suffix}`
+    ? DecodePointerPart<Suffix, `${Decoded}~`>
+    : Part extends `${infer Head}${infer Tail}`
+      ? DecodePointerPart<Tail, `${Decoded}${Head}`>
+      : `${Decoded}${Part}`;
 
 type PathsOf<Document> = Document extends { paths: infer Paths extends AnyRecord } ? Paths : {};
+
+type ResolvedPathItem<Item, Document, Seen extends string = never> = Item extends {
+  $ref: infer Ref extends string;
+}
+  ? Ref extends Seen
+    ? Omit<Item, "$ref">
+    : Omit<ResolvedPathItem<ResolveJsonPointer<Document, Ref>, Document, Seen | Ref>, keyof Item> &
+        Omit<Item, "$ref">
+  : Item;
+
+type PathItemAt<Document, Path extends keyof PathsOf<Document>> = ResolvedPathItem<
+  PathsOf<Document>[Path],
+  Document
+>;
 
 type PathOperations<Item> = Item extends { additionalOperations: infer Additional }
   ? Omit<Item, "additionalOperations"> & Additional
@@ -216,13 +239,13 @@ type OperationIdsFromPathItem<PathItem> = PathItem extends AnyRecord
 
 export type OpenApiOperationId<Document> = {
   [Path in keyof PathsOf<Document>]: OperationIdsFromPathItem<
-    PathOperations<PathsOf<Document>[Path]>
+    PathOperations<PathItemAt<Document, Path>>
   >;
 }[keyof PathsOf<Document>];
 
 export type OpenApiOperationFor<Document, OperationId extends PropertyKey> = {
   [Path in keyof PathsOf<Document>]: OperationFromPathItem<
-    PathOperations<PathsOf<Document>[Path]>,
+    PathOperations<PathItemAt<Document, Path>>,
     OperationId
   >;
 }[keyof PathsOf<Document>];
@@ -231,11 +254,12 @@ export type OpenApiOperationForPath<
   Document,
   Path extends keyof PathsOf<Document>,
   Method extends PropertyKey,
-> = PathsOf<Document>[Path] extends AnyRecord
-  ? Method extends keyof PathOperations<PathsOf<Document>[Path]>
-    ? PathOperations<PathsOf<Document>[Path]>[Method]
-    : never
-  : never;
+> =
+  PathItemAt<Document, Path> extends AnyRecord
+    ? Method extends keyof PathOperations<PathItemAt<Document, Path>>
+      ? PathOperations<PathItemAt<Document, Path>>[Method]
+      : never
+    : never;
 
 type ResponsesOf<Operation> = Operation extends {
   responses: infer Responses extends AnyRecord;
@@ -247,7 +271,21 @@ type ResponseEntry<Responses, Status extends PropertyKey> = Status extends keyof
   ? Responses[Status]
   : `${Status & (string | number)}` extends keyof Responses
     ? Responses[`${Status & (string | number)}`]
-    : never;
+    : NumericString<Status> extends infer Code
+      ? Code extends keyof Responses
+        ? Responses[Code]
+        : never
+      : never;
+
+type ResponseForStatus<Responses, Status extends PropertyKey> = [
+  ResponseEntry<Responses, Status>,
+] extends [never]
+  ? `${Status & (string | number)}` extends `${infer Class extends 1 | 2 | 3 | 4 | 5}${Digit}${Digit}`
+    ? `${Class}XX` extends keyof Responses
+      ? Responses[`${Class}XX`]
+      : ResponseEntry<Responses, "default">
+    : ResponseEntry<Responses, "default">
+  : ResponseEntry<Responses, Status>;
 
 type ContentBody<Content, Document> = Content extends AnyRecord
   ? "application/json" extends keyof Content
@@ -319,7 +357,7 @@ export type OpenApiResponseBodyFor<
   OperationId extends PropertyKey,
   Status extends PropertyKey,
 > = ResponseBodyForEntry<
-  ResponseEntry<ResponsesOf<OpenApiOperationFor<Document, OperationId>>, Status>,
+  ResponseForStatus<ResponsesOf<OpenApiOperationFor<Document, OperationId>>, Status>,
   Document
 >;
 
@@ -433,9 +471,9 @@ type OpenApiRequestForOperation<
 
 type OpenApiRequestForOperationId<Document, OperationId extends PropertyKey> = {
   [Path in keyof PathsOf<Document>]: OpenApiRequestForOperation<
-    OperationFromPathItem<PathOperations<PathsOf<Document>[Path]>, OperationId>,
+    OperationFromPathItem<PathOperations<PathItemAt<Document, Path>>, OperationId>,
     Document,
-    ParametersOf<PathsOf<Document>[Path]>
+    ParametersOf<PathItemAt<Document, Path>>
   >;
 }[keyof PathsOf<Document>];
 
@@ -451,7 +489,7 @@ export type OpenApiRequestForPath<
 > = OpenApiRequestForOperation<
   OpenApiOperationForPath<Document, Path, Method>,
   Document,
-  ParametersOf<PathsOf<Document>[Path]>
+  ParametersOf<PathItemAt<Document, Path>>
 >;
 
 type UnionToIntersection<Union> = (Union extends unknown ? (value: Union) => void : never) extends (

@@ -10,6 +10,7 @@ import { Socket } from "node:net";
 import { fdir } from "fdir";
 import fs from "node:fs";
 import { once } from "node:events";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import path from "node:path";
 import { defu } from "defu";
 import { z } from "zod";
@@ -318,6 +319,7 @@ export function createFoundationSimulationServer<
       string,
       { route: SimulationRoute; openapi: { operation: Operation; specId: string } | undefined }
     >();
+    const matchedOpenApiRoutes = new WeakMap<ExpressRequest, string>();
     function recordRoute(
       route: SimulationRoute,
       openapi?: { operation: Operation; specId: string },
@@ -352,17 +354,24 @@ export function createFoundationSimulationServer<
     }
 
     function isDiscoveryRequest(req: express.Request) {
-      if (req.method !== "GET" && req.method !== "HEAD") return false;
       const pathname = req.path.replace(/\/$/, "");
+      if (
+        ["GET", "HEAD", "POST"].includes(req.method) &&
+        pathname.toLowerCase() === dashboardPage.replace(/\/$/, "").toLowerCase()
+      )
+        return true;
+      if (req.method !== "GET" && req.method !== "HEAD") return false;
       if (pathname.toLowerCase() === simulationInfoPage.replace(/\/$/, "").toLowerCase())
         return true;
       const routeId = detailRouteId(req.path);
       if (routeId && routeDefinitions.has(routeId)) return true;
       const specPrefix = `${simulationRoutesPage}/specs/`;
-      return (
-        pathname.toLowerCase().startsWith(specPrefix.toLowerCase()) &&
-        openapiDocuments.has(pathname.slice(specPrefix.length))
-      );
+      if (!pathname.toLowerCase().startsWith(specPrefix.toLowerCase())) return false;
+      try {
+        return openapiDocuments.has(decodeURIComponent(pathname.slice(specPrefix.length)));
+      } catch {
+        return false;
+      }
     }
 
     const proxy = proxyAndSave ? apiProxy(proxyAndSave) : undefined;
@@ -403,16 +412,33 @@ export function createFoundationSimulationServer<
     let simulationStore = createSimulationStore(extendStore);
     app.use(delayMiddleware(delayResponses));
 
-    app.use((req, _res, next) => {
-      // add each response to the internal log
+    app.use((req, res, next) => {
       simulationStore.store.dispatch(
         simulationStore.actions.simulationLog({
           method: req.method,
           url: req.url,
           query: req.query,
           body: req.body,
+          countRoute: false,
         }),
       );
+      const requestPath = req.path;
+      res.once("finish", () => {
+        const matched = req.route?.path;
+        const id =
+          matchedOpenApiRoutes.get(req) ??
+          normalizeRouteId(`${req.method}:${typeof matched === "string" ? matched : requestPath}`);
+        if (!routeDefinitions.has(id)) return;
+        const routes = simulationStore.schema.simulationRoutes;
+        simulationStore.store.dispatch(
+          simulationStore.actions.batchUpdater([
+            (state) => {
+              const route = routes.selectById(state, { id });
+              if (route.url !== "") routes.merge({ [id]: { calls: route.calls + 1 } })(state);
+            },
+          ]),
+        );
+      });
       next();
     });
 
@@ -570,6 +596,7 @@ export function createFoundationSimulationServer<
 
               router.all(url, async (req, res, next) => {
                 if (req.method !== wireMethod) return next("route");
+                matchedOpenApiRoutes.set(req, routeId);
 
                 const matchedUrl = req.url;
                 const requestUrl = requestUrls.get(req) ?? matchedUrl;
@@ -798,7 +825,7 @@ export function createFoundationSimulationServer<
             `Expected ${documents.length} OpenAPI type output paths, received ${outputPaths.length}`,
           );
         }
-        checkTypeOutputPaths(outputPaths);
+        await checkTypeOutputPaths(outputPaths);
 
         await Promise.all(
           documents.map(({ document }, index) =>
@@ -812,12 +839,6 @@ export function createFoundationSimulationServer<
       listen: async (...listenArgs: Parameters<typeof genericAppServer.listen> | undefined[]) => {
         const jobs = [...openapiDocuments.values()].flatMap(({ document, generateTypes }) =>
           generateTypes ? [{ document, options: generateTypes }] : [],
-        );
-        checkTypeOutputPaths(jobs.map(({ options }) => options.outputPath));
-        await Promise.all(
-          jobs.map(({ document, options }) =>
-            generateOpenApiTypes(document, { ...options, skipIfUnchanged: true }),
-          ),
         );
         await ensureReady();
 
@@ -861,6 +882,26 @@ export function createFoundationSimulationServer<
         }
 
         const address = server.address();
+        const typeGeneration =
+          jobs.length > 0
+            ? nextTurn()
+                .then(async () => {
+                  await checkTypeOutputPaths(jobs.map(({ options }) => options.outputPath));
+                  await Promise.all(
+                    jobs.map(async ({ document, options }) => {
+                      try {
+                        await generateOpenApiTypes(document, { ...options, skipIfUnchanged: true });
+                      } catch (error) {
+                        console.error(
+                          `Unable to generate OpenAPI types at ${options.outputPath}`,
+                          error,
+                        );
+                      }
+                    }),
+                  );
+                })
+                .catch((error) => console.error("Unable to generate OpenAPI types", error))
+            : undefined;
         return {
           server,
           port:
@@ -868,6 +909,7 @@ export function createFoundationSimulationServer<
           simulationStore,
           ensureClose: async () => {
             await Promise.all([
+              typeGeneration,
               diagnosticEvents.close(),
               new Promise<void>((resolve) => {
                 server.once("close", resolve);

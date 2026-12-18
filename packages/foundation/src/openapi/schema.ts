@@ -5,6 +5,12 @@ import { validateFormatBounds, validateOpenApiFormat } from "./schema-formats.ts
 import { applyLogicalKeywords, parseConjunction, parseInSequence } from "./schema-logic.ts";
 import { SchemaEvaluation } from "./schema-unevaluated.ts";
 import { annotationSchemaKeywords, recognizedSchemaKeywords } from "./schema-keywords.ts";
+import {
+  resolveReferencedSchema,
+  resolveSchemaBaseUri,
+  type OpenApiRefResolver,
+  type ResolvedSchema,
+} from "./parser.ts";
 
 type ZodTypeAny = z.ZodType;
 
@@ -18,7 +24,7 @@ export interface SchemaOptions {
   baseUri?: string | undefined;
   coerce?: boolean;
   mode?: SchemaMode;
-  resolveRef?: (ref: string, baseUri?: string) => unknown;
+  resolveRef?: OpenApiRefResolver;
   strictSchemas?: boolean;
   formatValidators?: OpenApiFormatValidators;
   readOnlyInRequests?: "ignore" | "reject";
@@ -60,26 +66,33 @@ export function createOpenApiSchemaConverter(options: SchemaOptions) {
     converter.convert(schema, [], baseUri ?? options.baseUri);
 }
 
+type DynamicResource = { schema: Record<string, any>; baseUri: string | undefined };
+
 class SchemaConverter {
   private readonly evaluation = new SchemaEvaluation();
   private readonly parseSubschema = (schema: ZodTypeAny, value: unknown) =>
     this.evaluation.parse(schema, value);
-  private readonly recheckSubschema = (schema: ZodTypeAny, value: unknown) =>
-    this.evaluation.parseWithoutCoverage(schema, value);
+  private readonly recheckSubschema = (
+    schema: ZodTypeAny,
+    value: unknown,
+    input: unknown,
+    collectCoverage?: boolean,
+  ) => this.evaluation.recheck(schema, value, input, collectCoverage);
   private readonly cache = new WeakMap<object, Map<string, ZodTypeAny>>();
   private readonly schemaIds = new WeakMap<object, number>();
   private unconstrainedSchema: ZodTypeAny | undefined;
   private impossibleSchema: ZodTypeAny | undefined;
   private nextSchemaId = 0;
-  private dynamicScope: object[] = [];
+  private dynamicScope: DynamicResource[] = [];
   private baseUri: string | undefined;
 
   constructor(private readonly options: SchemaOptions) {}
 
   convert(
     schema: unknown,
-    dynamicScope: object[] = this.dynamicScope,
+    dynamicScope: DynamicResource[] = this.dynamicScope,
     baseUri: string | undefined = this.baseUri,
+    resolved = false,
   ): ZodTypeAny {
     if (schema === false) return (this.impossibleSchema ??= z.never());
     if (schema === null || typeof schema !== "object") {
@@ -87,10 +100,13 @@ class SchemaConverter {
     }
 
     const objectSchema = schema as Record<string, any>;
-    const schemaBaseUri = resolveSchemaBaseUri(objectSchema.$id, baseUri);
+    const schemaBaseUri = resolved ? baseUri : resolveSchemaBaseUri(objectSchema.$id, baseUri);
     const scopedAnchors =
-      objectSchema.$dynamicAnchor && !dynamicScope.includes(objectSchema)
-        ? [...dynamicScope, objectSchema]
+      objectSchema.$dynamicAnchor &&
+      !dynamicScope.some(
+        (entry) => entry.schema === objectSchema && entry.baseUri === schemaBaseUri,
+      )
+        ? [...dynamicScope, { schema: objectSchema, baseUri: schemaBaseUri }]
         : dynamicScope;
     const cacheKey = `${this.scopeKey(scopedAnchors)}|${schemaBaseUri ?? ""}`;
     const schemaCache = this.cache.get(objectSchema) ?? new Map<string, ZodTypeAny>();
@@ -112,7 +128,7 @@ class SchemaConverter {
       if (typeof objectSchema.$ref === "string" || typeof objectSchema.$dynamicRef === "string") {
         converted = this.convertReference(
           objectSchema,
-          this.resolveReference(objectSchema, scopedAnchors, schemaBaseUri) ?? false,
+          this.resolveReference(objectSchema, scopedAnchors, schemaBaseUri),
           scopedAnchors,
           schemaBaseUri,
         );
@@ -132,21 +148,21 @@ class SchemaConverter {
 
   private resolveReference(
     schema: Record<string, unknown>,
-    scope: object[],
+    scope: DynamicResource[],
     baseUri: string | undefined,
-  ): unknown {
-    if (typeof schema.$ref === "string") return this.options.resolveRef?.(schema.$ref, baseUri);
+  ): ResolvedSchema | undefined {
+    const resolve = this.options.resolveRef;
+    if (typeof schema.$ref === "string")
+      return resolveReferencedSchema(resolve, schema.$ref, baseUri);
     if (typeof schema.$dynamicRef !== "string") return undefined;
 
-    const target = this.options.resolveRef?.(schema.$dynamicRef, baseUri);
+    const target = resolveReferencedSchema(resolve, schema.$dynamicRef, baseUri);
     const anchor =
-      target && typeof target === "object"
-        ? (target as Record<string, unknown>).$dynamicAnchor
+      target?.schema && typeof target.schema === "object"
+        ? (target.schema as Record<string, unknown>).$dynamicAnchor
         : undefined;
     return typeof anchor === "string"
-      ? (scope.find(
-          (candidate) => (candidate as Record<string, unknown>).$dynamicAnchor === anchor,
-        ) ?? target)
+      ? (scope.find((candidate) => candidate.schema.$dynamicAnchor === anchor) ?? target)
       : target;
   }
 
@@ -155,48 +171,49 @@ class SchemaConverter {
     flag: "readOnly" | "writeOnly",
     seen = new Set<object>(),
     baseUri = this.baseUri,
+    resolved = false,
   ): boolean {
     if (!schema || typeof schema !== "object" || seen.has(schema)) return false;
     seen.add(schema);
     const property = schema as Record<string, unknown>;
     if (property[flag] === true) return true;
 
-    const propertyBaseUri = resolveSchemaBaseUri(property.$id, baseUri);
+    const propertyBaseUri = resolved ? baseUri : resolveSchemaBaseUri(property.$id, baseUri);
+    const reference = this.resolveReference(property, this.dynamicScope, propertyBaseUri);
     return (
-      this.hasPropertyFlag(
-        this.resolveReference(property, this.dynamicScope, propertyBaseUri),
-        flag,
-        seen,
-        propertyBaseUri,
-      ) ||
+      (reference !== undefined &&
+        this.hasPropertyFlag(reference.schema, flag, seen, reference.baseUri, true)) ||
       (Array.isArray(property.allOf) &&
         property.allOf.some((branch) => this.hasPropertyFlag(branch, flag, seen, propertyBaseUri)))
     );
   }
 
-  private scopeKey(scope: object[]): string {
-    return scope
-      .map((schema) => {
+  private scopeKey(scope: DynamicResource[]): string {
+    if (scope.length === 0) return "";
+    return JSON.stringify(
+      scope.map(({ schema, baseUri }) => {
         let id = this.schemaIds.get(schema);
         if (id === undefined) {
           id = this.nextSchemaId++;
           this.schemaIds.set(schema, id);
         }
-        return id;
-      })
-      .join(",");
+        return [id, baseUri];
+      }),
+    );
   }
 
   private convertReference(
     schema: Record<string, any>,
-    target: unknown,
-    dynamicScope: object[],
+    target: ResolvedSchema | undefined,
+    dynamicScope: DynamicResource[],
     baseUri: string | undefined,
   ): ZodTypeAny {
     const siblings = { ...schema };
     delete siblings.$ref;
     delete siblings.$dynamicRef;
-    const referenced = this.convert(target, dynamicScope, baseUri);
+    const referenced = target
+      ? this.convert(target.schema, dynamicScope, target.baseUri, true)
+      : this.convert(false);
     const hasAssertions = Object.keys(siblings).some(
       (keyword) => !annotationSchemaKeywords.has(keyword) && !keyword.startsWith("x-"),
     );
@@ -219,7 +236,7 @@ class SchemaConverter {
 
   private convertObject(
     schema: Record<string, any>,
-    dynamicScope: object[],
+    dynamicScope: DynamicResource[],
     baseUri: string | undefined,
     postprocess = true,
   ): ZodTypeAny {
@@ -275,7 +292,7 @@ class SchemaConverter {
   private postProcessSchema(
     schema: Record<string, any>,
     initial: ZodTypeAny,
-    dynamicScope: object[],
+    dynamicScope: DynamicResource[],
     baseUri: string | undefined,
   ): ZodTypeAny {
     const convert = (nested: unknown) => this.convert(nested, dynamicScope, baseUri);
@@ -285,6 +302,7 @@ class SchemaConverter {
       convert,
       this.parseSubschema,
       this.recheckSubschema,
+      (value) => this.evaluation.submitted(value),
     );
     return this.evaluation.wrap(
       schema,
@@ -411,7 +429,9 @@ class SchemaConverter {
 
     if (typeof schema.format === "string") {
       const format = schema.format;
-      const override = this.options.formatValidators?.[format];
+      const overrides = this.options.formatValidators;
+      const override =
+        overrides && Object.hasOwn(overrides, format) ? overrides[format] : undefined;
       const validator = (value: string) => {
         const formatValid =
           override === false
@@ -475,6 +495,7 @@ class SchemaConverter {
           ctx.addIssue({
             code: "custom",
             message: "Expected an int64 decimal representable as a number",
+            params: { wireValue: "int64" },
           });
           return z.NEVER;
         }
@@ -593,17 +614,20 @@ class SchemaConverter {
         return z.NEVER;
       }
 
-      const value = result.data as Record<string, unknown>;
+      const original = this.evaluation.submitted(input);
+      const submitted = (original && typeof original === "object" ? original : input) as Record<
+        string,
+        unknown
+      >;
       for (const name of required) {
-        // Some Zod 4 versions materialize missing object fields as undefined.
-        if (Object.hasOwn(value, name) && value[name] !== undefined) continue;
+        if (Object.hasOwn(submitted, name) && submitted[name] !== undefined) continue;
         ctx.addIssue({ code: "custom", path: [name], message: `Property '${name}' is required` });
       }
-      const count = Object.keys(value).length;
+      const count = Object.keys(submitted).length;
       if (schema.minProperties !== undefined && count < schema.minProperties) {
         ctx.addIssue({
           code: "too_small",
-          input: value,
+          input: submitted,
           minimum: schema.minProperties,
           inclusive: true,
           origin: "object",
@@ -613,14 +637,14 @@ class SchemaConverter {
       if (schema.maxProperties !== undefined && count > schema.maxProperties) {
         ctx.addIssue({
           code: "too_big",
-          input: value,
+          input: submitted,
           maximum: schema.maxProperties,
           inclusive: true,
           origin: "object",
           message: "Too many properties",
         });
       }
-      return value;
+      return result.data;
     });
   }
 
@@ -690,13 +714,4 @@ class SchemaConverter {
 
 function isNullSchema(schema: Record<string, any>): boolean {
   return schema.type === "null" || (Array.isArray(schema.type) && schema.type.includes("null"));
-}
-
-function resolveSchemaBaseUri(id: unknown, baseUri: string | undefined): string | undefined {
-  if (typeof id !== "string") return baseUri;
-  try {
-    return new URL(id, baseUri ?? "https://simulator.invalid/openapi-root").href;
-  } catch {
-    return baseUri;
-  }
 }

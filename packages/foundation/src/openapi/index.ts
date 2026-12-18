@@ -102,9 +102,9 @@ function operationSchemaOptions(
  */
 export function createOperationValidators(operation: Operation, options: ValidationOptions = {}) {
   const { safeParse: parseRequest } = buildRequestValidators(operation, options);
-  const compileResponse = createOpenApiSchemaConverter(
-    operationSchemaOptions(operation, options, "response"),
-  );
+  const responseOptions = operationSchemaOptions(operation, options, "response");
+  const compileResponse = createOpenApiSchemaConverter(responseOptions);
+  let compileForm: typeof compileResponse | undefined;
 
   return {
     parseRequest,
@@ -130,7 +130,8 @@ export function createOperationValidators(operation: Operation, options: Validat
         return { success: true };
       }
 
-      const schema = compileResponse(media.entry.schema);
+      const isForm =
+        normalizeMediaType(contentType ?? media.mediaType) === "application/x-www-form-urlencoded";
       let decoded = Buffer.isBuffer(body) ? body.toString("utf8") : body;
       if (typeof decoded === "string" && isJsonMediaType(contentType)) {
         try {
@@ -139,6 +140,13 @@ export function createOperationValidators(operation: Operation, options: Validat
           return { success: false, errors: [{ message: "Invalid JSON response body" }] };
         }
       }
+      if (typeof decoded === "string" && isForm) {
+        decoded = decodeFormValue(decoded, media, operation.resolveRef);
+      }
+      const compile = isForm
+        ? (compileForm ??= createOpenApiSchemaConverter({ ...responseOptions, coerce: true }))
+        : compileResponse;
+      const schema = compile(media.entry.schema);
       const result = schema.safeParse(decoded);
       return result.success ? { success: true } : { success: false, errors: result.error.issues };
     },
@@ -151,6 +159,17 @@ export function buildRequestValidators(
   operation: Operation,
   options: ValidationOptions = {},
 ): RequestValidators {
+  if (operation.unresolvedRequestRefs?.length) {
+    const error = new z.ZodError(
+      operation.unresolvedRequestRefs.map(({ path, ref }) => ({
+        code: "custom",
+        input: undefined,
+        path: [path],
+        message: `Unresolved OpenAPI request reference: ${ref}`,
+      })),
+    );
+    return { safeParse: () => ({ success: false, error }) };
+  }
   const schemaOptions = operationSchemaOptions(operation, options, "request");
   // A wildcard media entry can serve both JSON and form data. Share compiled
   // schemas within each mode so strict JSON never inherits wire coercion.
@@ -199,16 +218,10 @@ export function buildRequestValidators(
   const parseQuerystring =
     querystring && buildQuerystringParser(querystring, compile, operation.resolveRef);
   const queryParameters = (grouped.get("query") ?? []).map(({ definition }) => definition);
-  const freeFormParameter = [...queryParameters]
-    .reverse()
-    .find(
-      (parameter) =>
-        (parameter.style ?? "form") === "form" &&
-        parameter.explode !== false &&
-        parameter.schema?.additionalProperties !== undefined &&
-        parameter.schema.additionalProperties !== false,
-    );
-  const freeFormQuery = freeFormParameter?.schema.additionalProperties;
+  const cookieParameters = (grouped.get("cookies") ?? []).map(({ definition }) => definition);
+  const freeFormQueryParameter = findFreeFormParameter(queryParameters);
+  const freeFormCookieParameter = findFreeFormParameter(cookieParameters);
+  const freeFormQuery = freeFormQueryParameter?.schema.additionalProperties;
   const extraQuerySchema = compile(freeFormQuery ?? false);
 
   return {
@@ -237,7 +250,7 @@ export function buildRequestValidators(
         }
       } else {
         for (const [name, value] of Object.entries(input.query)) {
-          if (queryParameters.some((parameter) => consumesQueryKey(parameter, name))) continue;
+          if (queryParameters.some((parameter) => consumesParameterKey(parameter, name))) continue;
           const result = extraQuerySchema.safeParse(value);
           if (result.success) {
             parsed.query[name] = result.data;
@@ -253,12 +266,28 @@ export function buildRequestValidators(
       for (const { location, parameters, validator } of parameterGroups) {
         const source = input[location];
         const values = location === "query" ? { ...parsed.query } : { ...source };
+        const freeFormParameter =
+          location === "query"
+            ? freeFormQueryParameter
+            : location === "cookies"
+              ? freeFormCookieParameter
+              : undefined;
+        const extras =
+          location === "query"
+            ? extraQuery
+            : freeFormParameter &&
+              Object.fromEntries(
+                Object.entries(source).filter(
+                  ([name]) =>
+                    !cookieParameters.some((parameter) => consumesParameterKey(parameter, name)),
+                ),
+              );
 
         for (const { definition, name } of parameters) {
           const value = readParameterValue(
             definition,
             source,
-            definition === freeFormParameter ? extraQuery : undefined,
+            definition === freeFormParameter ? extras : undefined,
           );
           if (value !== undefined) values[name] = value;
           else delete values[name];
@@ -318,7 +347,7 @@ function buildQuerystringParser(
     let value: unknown;
     try {
       if (mediaType === "application/x-www-form-urlencoded") {
-        value = decodeFormQuery(raw, selected, resolveRef);
+        value = decodeFormValue(raw, selected, resolveRef);
       } else {
         const decoded = decodeURIComponent(raw);
         value = json ? JSON.parse(decoded) : decoded;
@@ -330,7 +359,7 @@ function buildQuerystringParser(
   };
 }
 
-function decodeFormQuery(
+function decodeFormValue(
   raw: string,
   selected: SelectedContent,
   resolveRef: SchemaOptions["resolveRef"],
@@ -361,7 +390,19 @@ function decodeFormQuery(
   return result;
 }
 
-function consumesQueryKey(parameter: any, name: string): boolean {
+function findFreeFormParameter(parameters: Record<string, any>[]) {
+  return [...parameters]
+    .reverse()
+    .find(
+      (parameter) =>
+        (parameter.style ?? "form") === "form" &&
+        parameter.explode !== false &&
+        parameter.schema?.additionalProperties !== undefined &&
+        parameter.schema.additionalProperties !== false,
+    );
+}
+
+function consumesParameterKey(parameter: any, name: string): boolean {
   if (parameter.name === name) return true;
   if (parameter.style === "deepObject") {
     return name.startsWith(`${parameter.name}[`) && name.endsWith("]");

@@ -4,8 +4,8 @@ import type {
   SimulationHandlers,
 } from "@simulacrum/foundation-simulator";
 import type { ExtendedSimulationStore } from "../store/index.ts";
-import { getSchema, type SchemaFile } from "../utils.ts";
-import { blobAsBase64, fileContents, gitTrees, publicUser } from "./utils.ts";
+import { getSchema, publicUser, type SchemaFile } from "../utils.ts";
+import { blobAsBase64, fileContents, gitTrees } from "./utils.ts";
 
 const handlers =
   (
@@ -117,7 +117,7 @@ const handlers =
         if (!ownerFixture)
           return response.status(404).json({ message: "Repository owner fixture does not exist" });
         const { name: _name, email: _email, ...account } = ownerFixture;
-        const commitUrl = `${host}/repos/${owner}/${repo}/commits/${ref}`;
+        const commitUrl = `${host}/repos/${owner}/${repo}/commits/${encodeURIComponent(ref)}`;
         return response.status(200).json({
           state: "success",
           statuses: [],
@@ -157,11 +157,9 @@ const handlers =
       // GET /repos/{owner}/{repo}/git/trees/{tree_sha}
       "git/get-tree": async (parsed, request, response) => {
         const { owner, repo, tree_sha } = parsed.params;
-        const blobs = simulationStore.selectors.getBlobAtOwnerRepo(
-          simulationStore.store.getState(),
-          owner,
-          repo,
-        );
+        const blobs = simulationStore.selectors
+          .getBlobAtOwnerRepo(simulationStore.store.getState(), owner, repo)
+          .filter((blob) => blob.path !== "");
         if (!blobs.length)
           return response.status(404).json({ message: "Tree fixture does not exist" });
         return response.json(

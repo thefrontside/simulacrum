@@ -1,14 +1,17 @@
 import { describe, expect, expectTypeOf, test, vi } from "vitest";
 import { z } from "zod";
-import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
+import { appendFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
   buildRequestValidators,
   generateOpenApiTypes,
   createMockResponseGenerator,
+  createOperationValidators,
   openApiSchemaToZod,
   parseOpenApiSpec,
+  responseStatusCodes,
 } from "../src/openapi/index.ts";
 import type {
   Document,
@@ -19,11 +22,14 @@ import type {
 import { createFoundationSimulationServer } from "../src/index.ts";
 import type {
   OpenApiRequestFor,
+  OpenApiRequestForPath,
+  OpenApiResponseBodyFor,
   OpenApiSchemaType,
   OpenApiResponseFor,
 } from "../src/openapi/index.ts";
 import type { Operation } from "../src/openapi/parser.ts";
 import { createOpenApiSchemaConverter } from "../src/openapi/schema.ts";
+import type { ResolveJsonPointer } from "../src/openapi/static-types.ts";
 
 type RouteInventory = { routes: { path: string; detailUrl: string }[] };
 const mockResponseForOperation = createMockResponseGenerator();
@@ -383,6 +389,44 @@ describe("OpenAPI request and schema support", () => {
       empty: [],
       "x-count": 3,
     });
+  });
+
+  test("mocks schema-less text and generates dates and closed patterned objects", () => {
+    const document = {
+      openapi: "3.1.0",
+      info: { title: "Mocks", version: "1" },
+      paths: {},
+    } as const;
+    const sample = (mediaType: string, schema?: unknown) =>
+      mockResponseForOperation(
+        {
+          operationId: undefined,
+          method: "get",
+          path: "/",
+          parameters: [],
+          responses: { 200: { content: { [mediaType]: schema === undefined ? {} : { schema } } } },
+        },
+        document,
+      );
+    expect(sample("text/plain")).toMatchObject({ contentType: "text/plain", mock: "" });
+    expect(
+      sample("application/json", {
+        type: "string",
+        format: "date",
+        formatExclusiveMinimum: "2000-01-01",
+        formatExclusiveMaximum: "2000-01-03",
+      }).mock,
+    ).toBe("2000-01-02");
+    const patterned = sample("application/json", {
+      type: "object",
+      minProperties: 2,
+      additionalProperties: false,
+      patternProperties: { "^item[0-9]+$": { const: true } },
+    }).mock as Record<string, unknown>;
+    expect(Object.entries(patterned)).toEqual([
+      [expect.stringMatching(/^item[0-9]+$/), true],
+      [expect.stringMatching(/^item[0-9]+$/), true],
+    ]);
   });
 
   test("binds path names to Faker inputs and saves a mock for each capture tuple", async () => {
@@ -895,6 +939,47 @@ describe("OpenAPI request and schema support", () => {
     }
   });
 
+  test("keeps wire errors and conditional choices through composition", () => {
+    const int64 = { type: "integer", format: "int64" };
+    const withEnum = openApiSchemaToZod({ ...int64, enum: [2 ** 53] }, { coerce: true });
+    expect(withEnum.safeParse("9007199254740992")).toMatchObject({ success: true, data: 2 ** 53 });
+    expect(withEnum.safeParse("9007199254740993").success).toBe(false);
+    const conditional = openApiSchemaToZod(
+      {
+        allOf: [
+          { properties: { n: { type: "integer" } } },
+          {
+            if: { properties: { n: { type: "string", pattern: "^01$" } } },
+            ["th" + "en"]: { required: ["x"] },
+            else: { required: ["y"] },
+          },
+        ],
+      },
+      { coerce: true },
+    );
+    expect(conditional.safeParse({ n: "01", x: "yes" })).toMatchObject({
+      success: true,
+      data: { n: 1, x: "yes" },
+    });
+    expect(conditional.safeParse({ n: "01", y: "no" }).success).toBe(false);
+    expect(conditional.safeParse({ n: "02", y: "yes" }).success).toBe(true);
+  });
+
+  test("checks submitted key presence and cardinality before inserting defaults", () => {
+    const properties = { count: { type: "integer", default: 1 } };
+    const object = { type: "object", properties };
+    expect(openApiSchemaToZod({ ...object, required: ["count"] }).safeParse({}).success).toBe(
+      false,
+    );
+    expect(openApiSchemaToZod({ ...object, minProperties: 1 }).safeParse({}).success).toBe(false);
+    expect(openApiSchemaToZod({ ...object, maxProperties: 1 }).safeParse({ name: "item" })).toEqual(
+      {
+        success: true,
+        data: { name: "item", count: 1 },
+      },
+    );
+  });
+
   test("checks object conditions before defaults and applies patterns to declared keys", () => {
     const validator = openApiSchemaToZod(
       {
@@ -1045,6 +1130,40 @@ describe("OpenAPI request and schema support", () => {
     });
   });
 
+  test("collects extras for an exploded cookie object without consuming declared cookies", () => {
+    const validators = buildRequestValidators({
+      operationId: undefined,
+      method: "get",
+      path: "/",
+      responses: {},
+      parameters: [
+        { in: "cookie", name: "session", required: true, schema: { type: "string" } },
+        {
+          in: "cookie",
+          name: "filters",
+          required: true,
+          schema: {
+            type: "object",
+            additionalProperties: { type: "integer" },
+          },
+        },
+      ],
+    });
+    expect(
+      validators.safeParse({
+        params: {},
+        query: {},
+        headers: {},
+        cookies: { session: "test", count: "3" },
+        body: undefined,
+        contentType: undefined,
+      }),
+    ).toMatchObject({
+      success: true,
+      data: { cookies: { session: "test", filters: { count: 3 } } },
+    });
+  });
+
   test("selects the most specific media range and only coerces non-JSON bodies", () => {
     const validators = buildRequestValidators({
       method: "post",
@@ -1102,6 +1221,42 @@ describe("OpenAPI request and schema support", () => {
     });
     expect(request('"hello"')).toMatchObject({ success: true, data: { query: { term: "hello" } } });
     expect(request("7").success).toBe(false);
+  });
+
+  test("validates form responses and matches parameter-specific media declarations", () => {
+    const validators = createOperationValidators({
+      operationId: undefined,
+      method: "get",
+      path: "/",
+      parameters: [],
+      responses: {
+        200: {
+          content: {
+            "text/plain": { schema: { const: "plain" } },
+            "text/plain; charset=utf-8": { schema: { const: "utf8" } },
+            "application/x-www-form-urlencoded": {
+              schema: {
+                type: "object",
+                required: ["active"],
+                properties: { active: { type: "boolean" } },
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(
+      validators.validateResponse("active=true", 200, "application/x-www-form-urlencoded"),
+    ).toEqual({ success: true });
+    expect(
+      validators.validateResponse("active=bad", 200, "application/x-www-form-urlencoded").success,
+    ).toBe(false);
+    expect(validators.validateResponse("utf8", 200, 'text/plain; charset="UTF-8"')).toEqual({
+      success: true,
+    });
+    expect(validators.validateResponse("plain", 200, "text/plain; charset=latin1")).toEqual({
+      success: true,
+    });
   });
 
   test("preserves bytes and repeated fields in multipart bodies", () => {
@@ -1222,9 +1377,53 @@ describe("OpenAPI request and schema support", () => {
     expectTypeOf<{ status: 201; json: number }>().toMatchTypeOf<Response>();
     expectTypeOf<{ status: 201; json: boolean }>().not.toMatchTypeOf<Response>();
     expectTypeOf<{ status: 404; json: boolean }>().toMatchTypeOf<Response>();
+    expectTypeOf<OpenApiResponseBodyFor<typeof document, "get", 200>>().toEqualTypeOf<string>();
+    expectTypeOf<OpenApiResponseBodyFor<typeof document, "get", 201>>().toEqualTypeOf<number>();
+    expectTypeOf<OpenApiResponseBodyFor<typeof document, "get", 404>>().toEqualTypeOf<boolean>();
     expectTypeOf<
       OpenApiRequestFor<typeof document, "get">["headers"]["x-mode"]
     >().toEqualTypeOf<string>();
+  });
+
+  test("infers inherited Path Items and compatible additional properties", () => {
+    type Inherited = {
+      components: {
+        pathItems: {
+          Item: {
+            parameters: [{ in: "path"; name: "id"; required: true; schema: { type: "integer" } }];
+            get: { operationId: "item" };
+          };
+        };
+      };
+      paths: { "/items/{id}": { $ref: "#/components/pathItems/Item" } };
+    };
+    expectTypeOf<OpenApiRequestFor<Inherited, "item">["params"]["id"]>().toEqualTypeOf<number>();
+    expectTypeOf<
+      OpenApiRequestForPath<Inherited, "/items/{id}", "get">["params"]["id"]
+    >().toEqualTypeOf<number>();
+    expectTypeOf<
+      ResolveJsonPointer<{ "~1": number; "/": string }, "#/~01">
+    >().toEqualTypeOf<number>();
+    type Additional = OpenApiSchemaType<{
+      type: "object";
+      properties: { name: { type: "string" } };
+      required: ["name"];
+      additionalProperties: { type: "integer" };
+    }>;
+    expectTypeOf<{ name: string; count: number }>().toMatchTypeOf<Additional>();
+    expectTypeOf<Additional["name"]>().toEqualTypeOf<string>();
+  });
+
+  test("exposes a status that reaches each non-shadowed response range", () => {
+    expect(
+      responseStatusCodes({
+        operationId: undefined,
+        method: "get",
+        path: "/",
+        parameters: [],
+        responses: { 200: {}, 201: {}, "2XX": {}, "4XX": {} },
+      }),
+    ).toEqual([200, 201, 202, 400]);
   });
 
   test("validates form-encoded request bodies", () => {
@@ -1774,6 +1973,55 @@ describe("OpenAPI request and schema support", () => {
     if (result?.success) expect(result.data.params.id).toBe(42);
   });
 
+  test("reports broken request contracts on the affected operations", async () => {
+    const { routes } = await parseOpenApiSpec({
+      openapi: "3.2.0",
+      paths: {
+        "/body": { post: { requestBody: { $ref: "#/components/requestBodies/Missing" } } },
+        "/parameter": { get: { parameters: [{ $ref: "#/components/parameters/Loop" }] } },
+        "/media": {
+          post: {
+            requestBody: {
+              content: {
+                "application/json": { $ref: "#/components/mediaTypes/Missing" },
+              },
+            },
+          },
+        },
+        "/health": { get: {} },
+      },
+      components: { parameters: { Loop: { $ref: "#/components/parameters/Loop" } } },
+    });
+    const input = {
+      params: {},
+      query: {},
+      headers: {},
+      cookies: {},
+      body: undefined,
+      contentType: undefined,
+    };
+    for (const [id, path] of [
+      ["post:/body", "body"],
+      ["get:/parameter", "parameters"],
+      ["post:/media", "body"],
+    ]) {
+      expect(buildRequestValidators(routes.get(id)!.operation).safeParse(input)).toMatchObject({
+        success: false,
+        error: {
+          issues: [
+            {
+              path: [path],
+              message: expect.stringContaining("Unresolved OpenAPI request reference"),
+            },
+          ],
+        },
+      });
+    }
+    expect(
+      buildRequestValidators(routes.get("get:/health")!.operation).safeParse(input).success,
+    ).toBe(true);
+  });
+
   test("compiles validators on first use and reuses them for subsequent requests", async ({
     onTestFinished,
   }) => {
@@ -1877,7 +2125,7 @@ describe("OpenAPI request and schema support", () => {
     expect((await fetch(`${url}/0`)).status).toBe(502);
   });
 
-  test("routes an OAS 3.1 request through all parsed locations", async () => {
+  test("routes an OAS 3.1 request through all parsed locations", async ({ onTestFinished }) => {
     const server = createFoundationSimulationServer({
       port: 0,
       openapi: [
@@ -1935,6 +2183,7 @@ describe("OpenAPI request and schema support", () => {
     })();
 
     const listening = await server.listen(0);
+    onTestFinished(() => listening.ensureClose());
     const response = await fetch(`http://localhost:${listening.port}/api/items/42?active=false`, {
       headers: { "X-Mode": "simulation", Cookie: "session=abc" },
     });
@@ -1952,13 +2201,13 @@ describe("OpenAPI request and schema support", () => {
     ).json()) as RouteInventory;
     const itemRoute = info.routes.find((route) => route.path === "/api/items/:id");
     if (!itemRoute) throw new Error("Expected the items operation in the route inventory");
+    expect(itemRoute).toMatchObject({ calls: 1 });
     expect(itemRoute.detailUrl).toBe("/_simulation/GET/api/items/%3Aid");
     const details = await (
       await fetch(`http://localhost:${listening.port}${itemRoute.detailUrl}`)
     ).json();
     expect(details).toHaveProperty("contract.source", "openapi");
     expect(details).toHaveProperty("contract.request.parameters.0.name", "id");
-    await listening.ensureClose();
   });
 
   test("gives OpenAPI root routes precedence over the dashboard fallback", async () => {
@@ -2763,10 +3012,10 @@ describe("OpenAPI request and schema support", () => {
       await server.generateTypes({ outputPath });
       const generated = await readFile(outputPath, "utf8");
       expect(generated).toContain("export const openapiDocument = {");
-      expect(generated).not.toContain("Hash:");
+      expect(generated).toMatch(/OpenAPI fingerprint: [a-f0-9]{64}/);
       expect(generated).toContain("as const;");
       expect(generated).toContain("#/components/schemas/Pet");
-      await writeFile(outputPath, generated.split("\n")[0]! + "\n");
+      await writeFile(outputPath, generated.split("\n").slice(0, 2).join("\n") + "\n");
       await server.generateTypes({ outputPath, skipIfUnchanged: true });
       expect(await readFile(outputPath, "utf8")).toBe(generated);
       await generateOpenApiTypes({ ["__proto__"]: { type: "string" } }, { outputPath });
@@ -2791,29 +3040,44 @@ describe("OpenAPI request and schema support", () => {
     }
   });
 
-  test("rejects duplicate type destinations before writing either document", async () => {
-    const directory = await mkdtemp(path.join(os.tmpdir(), "simulacrum-duplicate-types-"));
-    const outputPath = path.join(directory, "generated.ts");
-    const alias = directory + "/./generated.ts";
-    const simulator = createFoundationSimulationServer({
-      openapi: [outputPath, alias].map((destination) => ({
-        document: typedOpenApiDocument as any,
-        handlers: () => ({}),
-        additionalOptions: { generateTypes: { outputPath: destination } },
-      })),
-    })();
-    try {
-      await expect(simulator.generateTypes({ outputPath: [outputPath, alias] })).rejects.toThrow(
-        /Duplicate/,
-      );
-      await expect(simulator.listen(0)).rejects.toThrow(/Duplicate/);
-      await expect(readFile(outputPath)).rejects.toMatchObject({ code: "ENOENT" });
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
+  test.each([true, false])(
+    "rejects aliased output paths when their parent exists: %s",
+    async (parentExists) => {
+      const directory = await mkdtemp(path.join(os.tmpdir(), "simulacrum-duplicate-types-"));
+      const outputPath = path.join(directory, "real", "nested", "generated.ts");
+      const alias = path.join(directory, "alias", "nested", "generated.ts");
+      const simulator = createFoundationSimulationServer({
+        openapi: [outputPath, alias].map((destination) => ({
+          document: typedOpenApiDocument as any,
+          handlers: () => ({}),
+          additionalOptions: { generateTypes: { outputPath: destination } },
+        })),
+      })();
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        if (parentExists) await mkdir(path.join(directory, "real"));
+        await symlink(path.join(directory, "real"), path.join(directory, "alias"), "dir");
+        await expect(simulator.generateTypes({ outputPath: [outputPath, alias] })).rejects.toThrow(
+          /Duplicate/,
+        );
+        const listening = await simulator.listen(0);
+        expect(listening.server.listening).toBe(true);
+        await listening.ensureClose();
+        expect(error).toHaveBeenCalledWith(
+          "Unable to generate OpenAPI types",
+          expect.objectContaining({
+            message: expect.stringContaining("Duplicate OpenAPI type output path"),
+          }),
+        );
+        await expect(readFile(outputPath)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        error.mockRestore();
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
 
-  test("generates configured types from the same merged document served by discovery", async () => {
+  test.each(["missing", "stale"])("refreshes %s types after the listener starts", async (state) => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "simulacrum-openapi-startup-"));
     const outputPath = path.join(directory, "generated.ts");
     const readPaths = vi.fn(() => ({
@@ -2837,12 +3101,11 @@ describe("OpenAPI request and schema support", () => {
     const mergeReads = readPaths.mock.calls.length;
     expect(mergeReads).toBeGreaterThan(0);
     try {
+      if (state === "stale") await generateOpenApiTypes(typedOpenApiDocument, { outputPath });
       const listening = await simulator.listen(0);
       try {
-        expect(readPaths).toHaveBeenCalledTimes(mergeReads);
-        const generated = await readFile(outputPath, "utf8");
-        expect(generated).toContain("as const;");
-        expect(generated).toContain('"/fragment"');
+        if (state === "missing") expect(existsSync(outputPath)).toBe(false);
+        else expect(readFileSync(outputPath, "utf8")).not.toContain('"/fragment"');
         const spec = await fetch(`http://127.0.0.1:${listening.port}/_simulation/specs/openapi-1`);
         expect(await spec.json()).toMatchObject({
           paths: { ...typedOpenApiDocument.paths, ...readPaths.mock.results[0]?.value },
@@ -2850,6 +3113,10 @@ describe("OpenAPI request and schema support", () => {
       } finally {
         await listening.ensureClose();
       }
+      const generated = await readFile(outputPath, "utf8");
+      expect(readPaths).toHaveBeenCalledTimes(mergeReads);
+      expect(generated).toContain("as const;");
+      expect(generated).toContain('"/fragment"');
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

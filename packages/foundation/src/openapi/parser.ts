@@ -36,13 +36,20 @@ function operationsForPath(item: Record<string, unknown>, version: OpenApiVersio
   return entries;
 }
 
-function resolveMediaTypes(value: Record<string, any>, resolveRef: (ref: string) => unknown) {
+function resolveMediaTypes(
+  value: Record<string, any>,
+  resolveRef: (ref: string) => unknown,
+  onUnresolved?: (ref: string) => void,
+) {
   if (!value?.content) return value;
   const content = Object.fromEntries(
     Object.entries(value.content).map(([mediaType, media]) => {
       const resolved = resolveObjectReference(media, resolveRef);
-      if (isRef(resolved))
-        throw new Error(`[OpenAPI] Unresolved ${mediaType} media type: ${resolved.$ref}`);
+      if (isRef(resolved)) {
+        if (!onUnresolved)
+          throw new Error(`[OpenAPI] Unresolved ${mediaType} media type: ${resolved.$ref}`);
+        onUnresolved(resolved.$ref);
+      }
       return [mediaType, resolved];
     }),
   );
@@ -91,8 +98,18 @@ export interface Operation {
   parameters: Record<string, any>[];
   requestBody?: Record<string, any> | undefined;
   responses: Record<string, any>;
-  resolveRef?: (ref: string, baseUri?: string) => unknown;
+  resolveRef?: OpenApiRefResolver;
+  unresolvedRequestRefs?: { path: "parameters" | "body"; ref: string }[];
 }
+
+export interface ResolvedSchema {
+  schema: unknown;
+  baseUri: string | undefined;
+}
+
+export type OpenApiRefResolver = ((ref: string, baseUri?: string) => unknown) & {
+  resolveSchema?: (ref: string, baseUri?: string) => ResolvedSchema | undefined;
+};
 
 export interface RouteInfo {
   expressPath: string;
@@ -112,10 +129,14 @@ export async function parseOpenApiSpec(
   const version = documentVersion(source.openapi);
   const baseUri = documentBaseUri(source, version);
   const resolveRef = createOpenApiRefResolver(source, baseUri ?? fallbackBase);
-  const resolveContent = (entry: unknown) => {
+  const resolveContent = (entry: unknown, onUnresolved?: (ref: string) => void) => {
     const value = resolveObjectReference(entry, resolveRef);
-    if (!value || typeof value !== "object" || isRef(value)) return undefined;
-    return version === "3.2" ? resolveMediaTypes(value, resolveRef) : value;
+    if (isRef(value)) {
+      onUnresolved?.(value.$ref);
+      return undefined;
+    }
+    if (!value || typeof value !== "object") return undefined;
+    return version === "3.2" ? resolveMediaTypes(value, resolveRef, onUnresolved) : value;
   };
 
   const routes = new Map<string, RouteInfo>();
@@ -153,10 +174,13 @@ export async function parseOpenApiSpec(
       const pathItemParams = Array.isArray(pathItem.parameters) ? pathItem.parameters : [];
       const opParams = operation.parameters ?? [];
       const parameters = new Map<string, Record<string, any>>();
+      const unresolvedRequestRefs: NonNullable<Operation["unresolvedRequestRefs"]> = [];
       for (const list of [pathItemParams, opParams]) {
         const querystrings = new Set<string>();
         for (const entry of list) {
-          const parameter = resolveContent(entry);
+          const parameter = resolveContent(entry, (ref) =>
+            unresolvedRequestRefs.push({ path: "parameters", ref }),
+          );
           if (!parameter) continue;
           const normalized = normalizeParameter(parameter);
           const name =
@@ -176,6 +200,9 @@ export async function parseOpenApiSpec(
       const normalizedParameters = [...parameters.values()];
       if (version === "3.2") validateQuerystring(normalizedParameters, method, template);
 
+      const requestBody = resolveContent(operation.requestBody, (ref) =>
+        unresolvedRequestRefs.push({ path: "body", ref }),
+      );
       const op: Operation = {
         ...(version === "3.2" ? operation : {}),
         version,
@@ -184,7 +211,8 @@ export async function parseOpenApiSpec(
         method,
         path: fullPath,
         parameters: normalizedParameters,
-        requestBody: resolveContent(operation.requestBody),
+        requestBody,
+        ...(unresolvedRequestRefs.length > 0 && { unresolvedRequestRefs }),
         responses: Object.fromEntries(
           Object.entries(operation.responses ?? {}).map(([status, response]) => [
             status,
@@ -343,7 +371,7 @@ const openApiChildren: Record<
 export function createOpenApiRefResolver(
   document: OpenApiDocument | Record<string, any>,
   rootBase = documentBaseUri(document, documentVersion(document.openapi)) ?? fallbackBase,
-): (ref: string, baseUri?: string) => unknown {
+): OpenApiRefResolver {
   const resources = new Map<string, object>([[rootBase, document]]);
   const anchors = new Map<string, Map<string, unknown>>();
   const visited = new WeakMap<object, Set<string>>();
@@ -351,13 +379,14 @@ export function createOpenApiRefResolver(
   const index = (value: unknown, baseUri: string): void => {
     if (!value || typeof value !== "object") return;
     const objectValue = value as Record<string, any>;
-    const resourceUri = resolveUri(objectValue.$id, baseUri) ?? baseUri;
+    const id = resolveUri(objectValue.$id, baseUri);
+    const resourceUri = id ?? baseUri;
     const previouslyVisited = visited.get(objectValue) ?? new Set<string>();
     if (previouslyVisited.has(resourceUri)) return;
     previouslyVisited.add(resourceUri);
     visited.set(objectValue, previouslyVisited);
 
-    if (objectValue.$id !== undefined) resources.set(resourceUri, objectValue);
+    if (id !== undefined) resources.set(resourceUri, objectValue);
     const resourceAnchors = anchors.get(resourceUri) ?? new Map<string, unknown>();
     if (typeof objectValue.$anchor === "string") {
       resourceAnchors.set(objectValue.$anchor, objectValue);
@@ -432,7 +461,7 @@ export function createOpenApiRefResolver(
     visit(document, "document");
   } else index(document, rootBase);
 
-  return (ref, baseUri = rootBase) => {
+  function resolveSchema(ref: string, baseUri = rootBase): ResolvedSchema | undefined {
     let target: URL;
     try {
       target = new URL(ref, baseUri);
@@ -445,8 +474,12 @@ export function createOpenApiRefResolver(
     resourceUri.hash = "";
     const resource = resources.get(resourceUri.href);
     if (!resource) return undefined;
-    if (!fragment) return resource;
-    if (!fragment.startsWith("/")) return anchors.get(resourceUri.href)?.get(fragment);
+    let effectiveBase = resourceUri.href;
+    if (!fragment) return { schema: resource, baseUri: effectiveBase };
+    if (!fragment.startsWith("/")) {
+      const schema = anchors.get(effectiveBase)?.get(fragment);
+      return schema === undefined ? undefined : { schema, baseUri: effectiveBase };
+    }
 
     let value: unknown = resource;
     for (const segment of fragment.slice(1).split("/")) {
@@ -454,9 +487,34 @@ export function createOpenApiRefResolver(
       const key = segment.replace(/~1/g, "/").replace(/~0/g, "~");
       if (!Object.hasOwn(value, key)) return undefined;
       value = (value as Record<string, unknown>)[key];
+      if (value && typeof value === "object") {
+        const id = (value as Record<string, unknown>).$id;
+        const nextBase = resolveUri(id, effectiveBase);
+        if (nextBase && visited.get(value)?.has(nextBase)) effectiveBase = nextBase;
+      }
     }
-    return value;
-  };
+    return value === undefined ? undefined : { schema: value, baseUri: effectiveBase };
+  }
+  return Object.assign((ref: string, baseUri?: string) => resolveSchema(ref, baseUri)?.schema, {
+    resolveSchema,
+  });
+}
+
+export function resolveReferencedSchema(
+  resolve: OpenApiRefResolver | undefined,
+  ref: string,
+  baseUri: string | undefined,
+): ResolvedSchema | undefined {
+  if (resolve?.resolveSchema) return resolve.resolveSchema(ref, baseUri);
+  const schema = resolve?.(ref, baseUri);
+  if (schema === undefined) return;
+  const id =
+    schema && typeof schema === "object" ? (schema as Record<string, unknown>).$id : undefined;
+  return { schema, baseUri: resolveSchemaBaseUri(id, baseUri) };
+}
+
+export function resolveSchemaBaseUri(id: unknown, baseUri: string | undefined) {
+  return resolveUri(id, baseUri ?? fallbackBase) ?? baseUri;
 }
 
 function resolveUri(uri: unknown, baseUri: string): string | undefined {

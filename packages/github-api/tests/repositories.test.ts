@@ -75,20 +75,24 @@ describe.sequential("GET repo endpoints", () => {
     });
   });
 
-  it("serves a user-owned repo and keeps blob SHA and file path lookups distinct", async ({
+  it("serves same-name repositories, encoded refs and distinct blob lookups", async ({
     onTestFinished,
   }) => {
     const location = { owner: "solo", repo: "sample" };
     const { port, ensureClose } = await simulation({
       initialState: {
         users: [{ id: 42, login: "solo", organizations: [] }],
-        organizations: [],
-        repositories: [{ owner: location.owner, name: location.repo }],
+        organizations: [{ login: "team" }],
+        repositories: [
+          { owner: location.owner, name: location.repo },
+          { owner: "team", name: location.repo },
+        ],
         branches: [],
         blobs: [
           { ...location, path: "abc", sha: "xyz", content: "first" },
           { ...location, sha: "abc", content: "second" },
           { ...location, path: "note.txt", content: "aGVs\nbG8K", encoding: "base64" },
+          { owner: "team", repo: location.repo, sha: "only-sha", content: "fixture" },
         ],
       },
     }).listen(0);
@@ -96,10 +100,21 @@ describe.sequential("GET repo endpoints", () => {
     const root = `http://localhost:${port}/repos/${location.owner}/${location.repo}`;
     const get = (endpoint: string) => fetch(root + endpoint);
 
-    const status = await get("/commits/main/status");
+    const ref = "feature/demo";
+    const encodedRef = encodeURIComponent(ref);
+    const status = await get(`/commits/${encodedRef}/status`);
     expect(status.status).toBe(200);
     expect(await status.json()).toMatchObject({
       repository: { owner: { login: "solo", id: 42, type: "User" } },
+      sha: ref,
+      commit_url: `${root}/commits/${encodedRef}`,
+      url: `${root}/commits/${encodedRef}/status`,
+    });
+    const orgRoot = `http://localhost:${port}/repos/team/${location.repo}`;
+    const orgStatus = await fetch(`${orgRoot}/commits/main/status`);
+    expect(orgStatus.status).toBe(200);
+    expect(await orgStatus.json()).toMatchObject({
+      repository: { owner: { login: "team", type: "Organization" } },
     });
     expect(await (await get("/contents/abc")).json()).toMatchObject({ path: "abc", sha: "xyz" });
     expect(await (await get("/git/blobs/abc")).json()).toMatchObject({
@@ -114,9 +129,16 @@ describe.sequential("GET repo endpoints", () => {
     const file = await contents.json();
     expect(file).toMatchObject({ sha, size: 6, git_url: `${root}/git/blobs/${sha}` });
     expect(await (await fetch(file.git_url)).json()).toMatchObject({ sha, size: 6 });
-    expect(await (await get("/git/trees/main")).json()).toMatchObject({
-      tree: expect.arrayContaining([expect.objectContaining({ path: "note.txt", sha, size: 6 })]),
+    expect(await (await get(`/git/trees/${encodedRef}`)).json()).toMatchObject({
+      url: `${root}/git/trees/${encodedRef}`,
+      sha: ref,
+      tree: [
+        expect.objectContaining({ path: "abc" }),
+        expect.objectContaining({ path: "note.txt", sha, size: 6 }),
+      ],
     });
+    expect((await fetch(`${orgRoot}/git/trees/main`)).status).toBe(404);
+    expect((await fetch(`${orgRoot}/git/blobs/only-sha`)).status).toBe(200);
   });
 
   it.each(["contents/missing", "git/blobs/missing", "git/trees/main", "commits/main/status"])(

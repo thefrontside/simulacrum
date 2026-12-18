@@ -1,3 +1,4 @@
+import { MIMEType } from "node:util";
 import type { Operation } from "./parser.ts";
 
 export interface SelectedResponse {
@@ -40,9 +41,19 @@ export function defaultResponseStatus(operation: Operation): number {
 
 export function responseStatusCodes(operation: Operation): number[] {
   const statuses = new Set<number>();
-  for (const key of Object.keys(operation.responses ?? {})) {
+  const keys = Object.keys(operation.responses ?? {});
+  for (const key of keys) {
     if (/^\d{3}$/.test(key)) statuses.add(Number(key));
-    else if (/^[1-5]XX$/.test(key)) statuses.add(Number(key[0]) * 100);
+  }
+  for (const key of keys) {
+    if (!/^[1-5]XX$/.test(key)) continue;
+    const first = Number(key[0]) * 100;
+    for (let status = first; status < first + 100; status++) {
+      if (!statuses.has(status)) {
+        statuses.add(status);
+        break;
+      }
+    }
   }
   if (statuses.size === 0 && operation.responses?.default) statuses.add(200);
   return [...statuses].sort((a, b) => a - b);
@@ -64,9 +75,27 @@ export function selectContent(
   const normalized = normalizeMediaType(contentType);
   if (normalized) {
     const entries = Object.entries(content);
+    const actual = parseMediaType(contentType);
     for (const candidate of [normalized, `${normalized.split("/")[0]}/*`, "*/*"]) {
-      const match = entries.find(([mediaType]) => normalizeMediaType(mediaType) === candidate);
-      if (match) return { mediaType: match[0], entry: match[1] };
+      let best: SelectedContent | undefined;
+      let specificity = -1;
+      for (const [mediaType, entry] of entries) {
+        if (normalizeMediaType(mediaType) !== candidate) continue;
+        const params = [...(parseMediaType(mediaType)?.params ?? [])];
+        if (
+          params.length <= specificity ||
+          !params.every(([name, expected]) => {
+            const received = actual?.params.get(name);
+            return name === "charset"
+              ? received?.toLowerCase() === expected.toLowerCase()
+              : received === expected;
+          })
+        )
+          continue;
+        best = { mediaType, entry };
+        specificity = params.length;
+      }
+      if (best) return best;
     }
     return undefined;
   }
@@ -76,6 +105,15 @@ export function selectContent(
   );
   const first = json ?? Object.entries(content)[0];
   return first ? { mediaType: first[0], entry: first[1] as Record<string, any> } : undefined;
+}
+
+function parseMediaType(value: string | undefined) {
+  if (value === undefined) return undefined;
+  try {
+    return new MIMEType(value);
+  } catch {
+    return undefined;
+  }
 }
 
 export function normalizeMediaType(contentType: string | undefined): string | undefined {

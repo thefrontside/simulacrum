@@ -21,6 +21,7 @@ import {
   type GitHubBranch,
   type GitHubAppInstallation,
 } from "./entities.ts";
+import { publicUser } from "../utils.ts";
 
 type ExtendedSchema = ReturnType<typeof inputSchema>;
 type ExtendActions = typeof inputActions;
@@ -54,9 +55,9 @@ export type GitHubAppInstallationWithAccount = Omit<GitHubAppInstallation, "acco
   target_type?: GitHubOrganization["type"];
 };
 
-export type GitHubRepoOwner = Omit<GitHubOrganization, "name" | "email"> & {
-  id: number;
-};
+export type GitHubRepoOwner =
+  | (Omit<GitHubOrganization, "name" | "email"> & { id: number })
+  | Omit<ReturnType<typeof publicUser>, "name" | "email">;
 
 export type GitHubRepositoryWithOrganizationOwner = Omit<GitHubRepository, "id" | "owner"> & {
   id: number;
@@ -159,20 +160,18 @@ const inputSelectors = ({ createSelector, schema }: ExtendSimulationSelectors<Ex
   ) => GitHubRepositoryWithOrganizationOwner[] | undefined = createSelector(
     schema.repositories.selectTableAsList,
     schema.organizations.selectTable,
+    schema.users.selectTable,
     (_: AnyState, org?: string) => org,
-    (allRepos, orgMap, org) => {
+    (allRepos, orgMap, userMap, org) => {
       if (org && !orgMap?.[org]) return undefined;
       const repos = !org ? allRepos : allRepos.filter((r) => r.owner === org);
-      return repos.map((repo) => {
-        const linkedRepo = {
-          ...repo,
-          id: Number(repo.id),
-          owner: { ...orgMap[repo.owner], id: Number(orgMap[repo.owner].id) },
-        };
-        // TODO better option than delete?
-        delete linkedRepo.owner.name;
-        delete linkedRepo.owner.email;
-        return linkedRepo;
+      return repos.flatMap((repo) => {
+        const organization = orgMap[repo.owner];
+        const user = userMap[repo.owner];
+        const owner = organization ?? (user && publicUser(user, "https://api.github.com"));
+        if (!owner) return [];
+        const { name: _name, email: _email, ...account } = owner;
+        return [{ ...repo, id: Number(repo.id), owner: { ...account, id: Number(account.id) } }];
       });
     },
   );

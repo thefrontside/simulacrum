@@ -4,6 +4,12 @@ import { z } from "zod";
 type ZodTypeAny = z.ZodType;
 type ConvertSchema = (schema: unknown) => ZodTypeAny;
 type ParseSchema = (schema: ZodTypeAny, value: unknown) => ReturnType<ZodTypeAny["safeParse"]>;
+type RecheckSchema = (
+  schema: ZodTypeAny,
+  value: unknown,
+  submitted: unknown,
+  collectCoverage?: boolean,
+) => ReturnType<ZodTypeAny["safeParse"]>;
 
 // Passing a coerced value through an intersection can throw on merge. Early
 // Zod 4 pipes can also drop earlier issues when the next schema is a union.
@@ -25,7 +31,7 @@ export function parseInSequence(schemas: ZodTypeAny[]): ZodTypeAny {
 export function parseConjunction(
   schemas: ZodTypeAny[],
   parse: ParseSchema,
-  recheck?: ParseSchema,
+  recheck?: RecheckSchema,
 ): ZodTypeAny {
   return z.any().transform((value, ctx) => parseTogether(schemas, value, ctx, parse, recheck));
 }
@@ -39,9 +45,16 @@ export function parseTogether(
   input: unknown,
   ctx: z.RefinementCtx,
   parse: ParseSchema = safeParse,
-  recheck: ParseSchema = safeParse,
+  recheck: RecheckSchema = safeParse,
 ): unknown {
   const results = schemas.map((schema) => parse(schema, input));
+  const wireFailure = results.find(
+    (result) => !result.success && result.error.issues.some(isWireIssue),
+  );
+  if (wireFailure) {
+    addIssues(wireFailure, ctx);
+    return z.NEVER;
+  }
   let output = input;
   for (const result of results) {
     if (!result.success) continue;
@@ -54,9 +67,9 @@ export function parseTogether(
     const original = results[index]!;
     if (original.success && isDeepStrictEqual(original.data, output)) continue;
     const result = original.success
-      ? recheck(schema, output)
+      ? recheck(schema, output, input)
       : decoded
-        ? parse(schema, output)
+        ? recheck(schema, output, input, true)
         : original;
     if (!result.success) {
       addIssues(result, ctx);
@@ -68,6 +81,12 @@ export function parseTogether(
     }
   }
   return output;
+}
+
+function isWireIssue(issue: z.core.$ZodIssue): boolean {
+  return issue.code === "custom"
+    ? issue.params?.wireValue === "int64"
+    : issue.code === "invalid_union" && issue.errors.some((issues) => issues.some(isWireIssue));
 }
 
 function mergeOutput(
@@ -113,7 +132,8 @@ export function applyLogicalKeywords(
   base: ZodTypeAny,
   convert: ConvertSchema,
   parse: ParseSchema,
-  recheck: ParseSchema,
+  recheck: RecheckSchema,
+  submitted: (value: unknown) => unknown,
 ): ZodTypeAny {
   if (
     schema.not === undefined &&
@@ -136,21 +156,22 @@ export function applyLogicalKeywords(
   );
 
   return z.any().transform((value, ctx) => {
+    const original = submitted(value);
     if (notSchema?.safeParse(value).success) {
       ctx.addIssue({ code: "custom", message: "Value must not match the excluded schema" });
     }
 
     const applied = [base];
     if (condition) {
-      const branch = parse(condition, value).success ? thenSchema : elseSchema;
+      const branch = parse(condition, original).success ? thenSchema : elseSchema;
       if (branch) applied.push(branch);
     }
 
-    if (isRecord(value)) {
+    if (isRecord(original)) {
       for (const [property, requiredNames] of Object.entries(schema.dependentRequired ?? {})) {
-        if (!Object.hasOwn(value, property) || !Array.isArray(requiredNames)) continue;
+        if (!Object.hasOwn(original, property) || !Array.isArray(requiredNames)) continue;
         for (const requiredName of requiredNames) {
-          if (Object.hasOwn(value, requiredName)) continue;
+          if (Object.hasOwn(original, requiredName)) continue;
           ctx.addIssue({
             code: "custom",
             path: [requiredName as string],
@@ -159,10 +180,10 @@ export function applyLogicalKeywords(
         }
       }
       for (const [property, dependentSchema] of dependentSchemas) {
-        if (Object.hasOwn(value, property)) applied.push(dependentSchema);
+        if (Object.hasOwn(original, property)) applied.push(dependentSchema);
       }
       if (propertyNames) {
-        for (const property of Object.keys(value)) {
+        for (const property of Object.keys(original)) {
           addIssues(propertyNames.safeParse(property), ctx, [property]);
         }
       }

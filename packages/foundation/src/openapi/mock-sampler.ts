@@ -1,6 +1,11 @@
 import { Faker, base, en } from "@faker-js/faker";
 import RandExp from "randexp";
 import {
+  resolveReferencedSchema,
+  resolveSchemaBaseUri,
+  type OpenApiRefResolver,
+} from "./parser.ts";
+import {
   allowsOpenApi30Keywords,
   exclusiveBounds,
   type createOpenApiSchemaConverter,
@@ -31,7 +36,7 @@ interface SamplingContext {
   personNames: PersonNames;
   convert: ReturnType<typeof createOpenApiSchemaConverter>;
   hints: WeakMap<object, Map<string | undefined, unknown>>;
-  resolveRef: (ref: string, baseUri?: string) => unknown;
+  resolveRef: OpenApiRefResolver;
   depth: number;
   baseUri?: string | undefined;
   refs: Set<string>;
@@ -136,15 +141,19 @@ function* referencedSchemas(
   baseUri?: string,
 ): Iterable<{ schema: Record<string, any>; baseUri: string | undefined }> {
   const seen = new Set<object>();
+  if (schema && typeof schema === "object") {
+    baseUri = resolveSchemaBaseUri((schema as Record<string, unknown>).$id, baseUri);
+  }
   while (schema && typeof schema === "object" && !seen.has(schema)) {
     seen.add(schema);
     const current = schema as Record<string, any>;
-    baseUri = resolveBaseUri(current.$id, baseUri);
     yield { schema: current, baseUri };
 
     const ref = current.$ref ?? current.$dynamicRef;
     if (typeof ref !== "string") break;
-    schema = resolveRef(ref, baseUri);
+    const target = resolveReferencedSchema(resolveRef, ref, baseUri);
+    schema = target?.schema;
+    baseUri = target?.baseUri;
   }
 }
 
@@ -172,7 +181,7 @@ function generate(schema: any, context: SamplingContext, checkHints = true): unk
   if (schema === true || !schema || typeof schema !== "object") return {};
   if (context.depth > 12) return fallbackForType(inferType(schema));
 
-  const baseUri = resolveBaseUri(schema.$id, context.baseUri);
+  const baseUri = resolveSchemaBaseUri(schema.$id, context.baseUri);
   const scoped = { ...context, depth: context.depth + 1, baseUri };
   const { faker } = context;
 
@@ -184,15 +193,19 @@ function generate(schema: any, context: SamplingContext, checkHints = true): unk
   if (typeof schema.$ref === "string" || typeof schema.$dynamicRef === "string") {
     const ref = schema.$ref ?? schema.$dynamicRef;
     if (scoped.refs.has(ref) && scoped.depth > 4) return skipSample;
-    const target = context.resolveRef(ref, baseUri);
+    const target = resolveReferencedSchema(context.resolveRef, ref, baseUri);
     if (!target) return {};
+    if (target.schema === false) return null;
     const siblings = { ...schema };
     delete siblings.$ref;
     delete siblings.$dynamicRef;
+    const merged = mergeSchemas(target.schema, siblings);
+    delete merged.$id;
     return generate(
-      mergeSchemas(target, siblings),
+      merged,
       {
         ...scoped,
+        baseUri: target.baseUri,
         refs: new Set([...scoped.refs, ref]),
       },
       false,
@@ -356,7 +369,29 @@ function generateObject(schema: any, context: SamplingContext): Record<string, u
         : generate(property, { ...context, propertyName: name });
   }
 
-  if (additional !== false) {
+  if (additional === false && patterns.length > 0) {
+    const count = Object.keys(result).length;
+    const target = schema.minProperties ?? 0;
+    if (target - count > 1000)
+      throw new Error(`Cannot generate ${target - count} patterned properties (limit is 1000)`);
+    for (let size = count; size < target; size++) {
+      const available = (name: string) =>
+        !Object.hasOwn(result, name) && !Object.hasOwn(schema.properties ?? {}, name);
+      let added = false;
+      for (const [pattern] of patterns) {
+        const name = generatePatternString(faker, pattern.source, 1, 256, available);
+        if (!pattern.test(name) || !available(name)) continue;
+        const property = schemaForKey(name);
+        if (property === false || isWriteOnly(property, context)) continue;
+        const value = generate(property, { ...context, propertyName: name });
+        if (value === skipSample) continue;
+        result[name] = value;
+        added = true;
+        break;
+      }
+      if (!added) break;
+    }
+  } else if (additional !== false) {
     const key = additional?.["x-additionalPropertiesName"] || "property";
     const count = Object.keys(result).length;
     const target = Math.max(
@@ -474,11 +509,9 @@ function generateString(schema: any, context: SamplingContext): string {
       value = faker.internet.email(personNames);
       break;
     case "date":
-      value = faker.date.recent().toISOString().slice(0, 10);
-      break;
     case "date-time":
     case "iso-date-time":
-      value = faker.date.recent().toISOString();
+      value = generateDate(faker, schema);
       break;
     case "time":
       value = faker.date.recent().toISOString().slice(11);
@@ -530,6 +563,26 @@ function generateString(schema: any, context: SamplingContext): string {
   }
 
   return fitStringLength(faker, value, min, max);
+}
+
+function generateDate(faker: Faker, schema: Record<string, any>) {
+  const dateOnly = schema.format === "date";
+  const step = dateOnly ? 86_400_000 : 1;
+  const parse = (keyword: string, fallback: number) => {
+    const date = Date.parse(schema[keyword]);
+    return Number.isFinite(date) ? date : fallback;
+  };
+  const lower = Math.max(
+    parse("formatMinimum", -Infinity),
+    parse("formatExclusiveMinimum", -Infinity) + step,
+  );
+  const upper = Math.min(
+    parse("formatMaximum", Infinity),
+    parse("formatExclusiveMaximum", Infinity) - step,
+  );
+  const recent = faker.date.recent().getTime();
+  const candidate = new Date(Math.min(upper, Math.max(lower, recent))).toISOString();
+  return dateOnly ? candidate.slice(0, 10) : candidate;
 }
 
 function generatePatternString(
@@ -696,13 +749,4 @@ function mergeSchemas(left: any, right: any): Record<string, any> {
     }
   }
   return merged;
-}
-
-function resolveBaseUri(id: unknown, baseUri: string | undefined): string | undefined {
-  if (typeof id !== "string") return baseUri;
-  try {
-    return new URL(id, baseUri ?? "https://simulator.invalid/openapi-root").href;
-  } catch {
-    return baseUri;
-  }
 }

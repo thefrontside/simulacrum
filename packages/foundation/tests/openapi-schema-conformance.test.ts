@@ -516,6 +516,38 @@ describe("JSON Schema 2020-12 conformance", () => {
     expect(resolve("#/constructor")).toBeUndefined();
   });
 
+  test("uses the indexed resource base for absolute and pointer references", () => {
+    const document = {
+      openapi: "3.2.0",
+      $self: "https://example.test/api",
+      components: {
+        schemas: {
+          Root: {
+            $id: "nested/root",
+            $defs: {
+              Field: { $id: "child/field", $ref: "peer" },
+              Peer: { $id: "child/peer", type: "integer", readOnly: true },
+            },
+          },
+        },
+      },
+    };
+    const resolveRef = createOpenApiRefResolver(document);
+    for (const ref of ["nested/child/field", "#/components/schemas/Root/$defs/Field"]) {
+      expect(openApiSchemaToZod({ $ref: ref }, { resolveRef }).safeParse(4).success).toBe(true);
+      const validator = openApiSchemaToZod(
+        {
+          type: "object",
+          properties: { field: { $ref: ref } },
+          required: ["field"],
+        },
+        { resolveRef, mode: "request", readOnlyInRequests: "reject" },
+      );
+      expect(validator.safeParse({}).success).toBe(true);
+      expect(validator.safeParse({ field: 4 }).success).toBe(false);
+    }
+  });
+
   test("keeps the resource scope for nested references, patterns and additional properties", () => {
     const schema = {
       $id: "https://example.com/root",

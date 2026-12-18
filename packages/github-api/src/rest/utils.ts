@@ -1,4 +1,4 @@
-import type { GitHubBlob, GitHubUser } from "../store/entities.ts";
+import type { GitHubBlob } from "../store/entities.ts";
 import { blobBytes } from "../utils.ts";
 
 function blobMetadata(blob: GitHubBlob, host: string) {
@@ -45,46 +45,8 @@ export function gitTrees(blobs: GitHubBlob[], host: string, ref: string) {
   const { owner, repo } = blobs[0]!;
   return {
     sha: ref,
-    url: `${host}/repos/${owner}/${repo}/git/trees/${ref}`,
+    url: `${host}/repos/${owner}/${repo}/git/trees/${encodeURIComponent(ref)}`,
     tree,
     truncated: false,
-  };
-}
-
-export function publicUser(user: GitHubUser, host: string) {
-  const url = user.url ?? `${host}/users/${user.login}`;
-  const created = user.created_at ?? "2025-01-01T00:00:00Z";
-  return {
-    login: user.login,
-    id: user.id,
-    node_id: String(user.id),
-    name: user.name ?? user.login,
-    email: user.email ?? null,
-    bio: user.bio,
-    avatar_url: user.avatar_url,
-    gravatar_id: "",
-    url,
-    html_url: `${host}/${user.login}`,
-    followers_url: `${url}/followers`,
-    following_url: `${url}/following{/other_user}`,
-    gists_url: `${url}/gists{/gist_id}`,
-    starred_url: `${url}/starred{/owner}{/repo}`,
-    subscriptions_url: `${url}/subscriptions`,
-    organizations_url: `${url}/orgs`,
-    repos_url: `${url}/repos`,
-    events_url: `${url}/events{/privacy}`,
-    received_events_url: `${url}/received_events`,
-    type: "User",
-    site_admin: false,
-    company: null,
-    location: null,
-    blog: null,
-    hireable: null,
-    followers: 0,
-    following: 0,
-    public_gists: 0,
-    public_repos: 0,
-    created_at: created,
-    updated_at: created,
   };
 }

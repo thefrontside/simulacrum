@@ -204,6 +204,7 @@ function dateTime(value: string, timezoneRequired: boolean) {
 
 function validUri(value: string, absolute: boolean): boolean {
   if (!uriCharacters.test(value) || /%(?![\da-f]{2})/i.test(value)) return false;
+  if (value.indexOf("#") !== value.lastIndexOf("#")) return false;
   if (absolute && !/^[A-Za-z][A-Za-z\d+.-]*:/.test(value)) return false;
   if (!absolute && value.startsWith("//") && value.slice(2).split(/[/?#]/, 1)[0] === "") {
     try {

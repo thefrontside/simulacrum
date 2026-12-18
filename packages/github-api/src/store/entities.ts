@@ -404,7 +404,9 @@ export const convertInitialStateToStoreState = (initialState: GitHubStore | unde
   const storeObject = {
     users: convertObjToProp(initialState.users, "login"),
     installations: convertObjToProp(initialState.installations, "id"),
-    repositories: convertObjToProp(initialState.repositories, "name"),
+    repositories: Object.fromEntries(
+      initialState.repositories.map((repo) => [`${repo.owner}/${repo.name}`, repo]),
+    ),
     branches: convertObjToProp(initialState.branches, "name"),
     organizations: convertObjToProp(initialState.organizations, "login"),
     blobs: Object.fromEntries(

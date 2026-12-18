@@ -136,7 +136,13 @@ function prepareMockResponse(
     return example;
   }
 
-  if (!sampler) return () => getExample() ?? responseFor({ mock: {} });
+  if (!sampler) {
+    return () =>
+      getExample() ??
+      (isJsonMediaType(contentType)
+        ? responseFor({ mock: {} })
+        : responseFor({ mock: "", serialized: "" }));
+  }
 
   return (params) => {
     if (preferExamples) {

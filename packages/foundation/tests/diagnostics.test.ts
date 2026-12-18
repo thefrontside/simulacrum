@@ -260,8 +260,19 @@ describe("foundation diagnostics", () => {
     const simulator = await createFoundationSimulationServer({
       port: 0,
       proxyAndSave: `http://127.0.0.1:${address.port}`,
+      simulationContextPage: "/control",
       simulationInfoPage: "/control/info",
       simulationRoutesPage: "/control/routes/",
+      openapi: [
+        {
+          document: {
+            openapi: "3.1.0",
+            info: { title: "Local spec", version: "1" },
+            paths: { "/items": { get: { responses: { 200: { description: "OK" } } } } },
+          },
+          handlers: () => ({}),
+        },
+      ],
     })().listen(0);
     onTestFinished(() => simulator.ensureClose());
 
@@ -272,7 +283,9 @@ describe("foundation diagnostics", () => {
 
     const httpOrigin = `http://127.0.0.1:${simulator.port}`;
     const info = await fetch(`${httpOrigin}/control/info`);
-    expect(await info.json()).toMatchObject({ version: 1, routes: [] });
+    expect(await info.json()).toMatchObject({ version: 1, routes: [{ path: "/items" }] });
+    const spec = await fetch(`${httpOrigin}/control/routes/specs/openapi-%31`);
+    expect(await spec.json()).toMatchObject({ info: { title: "Local spec" } });
     const applicationRoute = await fetch(`${httpOrigin}/control/routes/GET/unclaimed`);
     expect(await applicationRoute.text()).toBe("/control/routes/GET/unclaimed");
     const response = await fetch(`${httpOrigin}/_simulation/state`);
@@ -285,7 +298,16 @@ describe("foundation diagnostics", () => {
       redirect: "manual",
     });
     expect(form.status).toBe(302);
-    expect(form.headers.get("location")).toBe("/_simulation");
+    expect(form.headers.get("location")).toBe("/control");
+    expect(await (await fetch(`${httpOrigin}/control`)).text()).toContain(
+      "Simulation Server Routes",
+    );
+    const customForm = await fetch(`${httpOrigin}/control`, {
+      method: "POST",
+      body: new URLSearchParams(),
+      redirect: "manual",
+    });
+    expect(customForm.status).toBe(302);
 
     const missing = await fetch(`${httpOrigin}/_simulation/missing`);
     expect(missing.status).toBe(404);
