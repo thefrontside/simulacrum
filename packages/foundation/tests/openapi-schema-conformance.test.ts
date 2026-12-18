@@ -439,6 +439,83 @@ describe("JSON Schema 2020-12 conformance", () => {
     ).toBe(true);
   });
 
+  test("compares leap seconds and hour-only offsets against format bounds", () => {
+    const dateTime = openApiSchemaToZod({
+      type: "string",
+      format: "date-time",
+      formatExclusiveMinimum: "2016-12-31T23:59:59.999999999Z",
+      formatExclusiveMaximum: "2017-01-01T00:00:00Z",
+    });
+    expect(dateTime.safeParse("2017-01-01T00:59:60.5+01:00").success).toBe(true);
+    expect(dateTime.safeParse("2017-01-01T00:00:00Z").success).toBe(false);
+    const leap = openApiSchemaToZod({ type: "string", format: "date-time" });
+    expect(leap.safeParse("2016-12-30T23:59:60Z").success).toBe(false);
+    const iso = openApiSchemaToZod({
+      type: "string",
+      format: "iso-date-time",
+      formatMinimum: "2025-01-01T00:00:00Z",
+    });
+    expect(iso.safeParse("2025-01-01T01:00:00+01").success).toBe(true);
+    expect(iso.safeParse("2025-01-01T00:59:59+01").success).toBe(false);
+  });
+
+  test("reuses successful branch coverage throughout nested schemas", () => {
+    let checks = 0;
+    let schema: unknown = { properties: { x: { type: "string", format: "counted" } } };
+    for (let depth = 0; depth < 12; depth++) {
+      schema = { anyOf: [schema], unevaluatedProperties: false };
+    }
+    const validator = openApiSchemaToZod(schema, {
+      formatValidators: {
+        counted: () => {
+          checks++;
+          return true;
+        },
+      },
+    });
+    expect(validator.safeParse({ x: "ok" }).success).toBe(true);
+    expect(checks).toBe(1);
+    expect(validator.safeParse({ x: "ok", extra: true }).success).toBe(false);
+    expect(checks).toBe(2);
+  });
+
+  test("prevents annotations from failed branches and nested properties from leaking", () => {
+    const validator = openApiSchemaToZod({
+      anyOf: [
+        { properties: { inner: { properties: { a: true } } } },
+        { properties: { a: true }, unevaluatedProperties: false },
+      ],
+      unevaluatedProperties: false,
+    });
+    expect(validator.safeParse({ inner: { a: true } }).success).toBe(true);
+    expect(validator.safeParse({ inner: { a: true }, a: true }).success).toBe(false);
+  });
+
+  test("indexes schema resources without registering data stored in examples and defaults", () => {
+    const base = "https://example.com/root";
+    const entry = {
+      $id: "actual",
+      $anchor: "record",
+      type: "integer",
+      examples: [{ $id: "actual", $anchor: "record", type: "string" }],
+      default: { $id: base, $anchor: "data" },
+    };
+    const document = {
+      openapi: "3.2.0",
+      $self: base,
+      components: {
+        schemas: { example: entry },
+        examples: { ignored: { dataValue: { $id: "actual", type: "boolean" } } },
+      },
+      "x-example": { schema: { $id: "actual", type: "null" } },
+    };
+    const resolve = createOpenApiRefResolver(document);
+    expect(resolve("actual#record")).toBe(entry);
+    expect(resolve("#/components/schemas/example")).toBe(entry);
+    expect(resolve("#data")).toBeUndefined();
+    expect(resolve("#/constructor")).toBeUndefined();
+  });
+
   test("keeps the resource scope for nested references, patterns and additional properties", () => {
     const schema = {
       $id: "https://example.com/root",

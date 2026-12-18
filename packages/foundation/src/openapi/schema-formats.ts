@@ -16,11 +16,11 @@ export function validateOpenApiFormat(format: string, value: string): boolean | 
     case "time":
       return validTime(value, rfc3339Time);
     case "date-time":
-      return validDateTime(value, true);
+      return dateTime(value, true) !== undefined;
     case "iso-time":
       return validTime(value, isoTime);
     case "iso-date-time":
-      return validDateTime(value, false);
+      return dateTime(value, false) !== undefined;
     case "duration":
       return durationPattern.test(value);
     case "uri":
@@ -94,41 +94,21 @@ export function validateFormatBounds(
     return true;
 
   const compare = (bound: string): number | undefined => {
-    if (format === "date") return value < bound ? -1 : value > bound ? 1 : 0;
-    if (format === "date-time" || format === "iso-date-time") {
-      const left = Date.parse(value);
-      const right = Date.parse(bound);
-      if (Number.isNaN(left) || Number.isNaN(right)) return undefined;
-      if (left !== right) return left < right ? -1 : 1;
-      // Date.parse truncates fractions beyond milliseconds.
-      const fraction = (input: string) => input.match(/\.(\d+)/)?.[1]?.replace(/0+$/, "") ?? "";
-      const a = fraction(value);
-      const b = fraction(bound);
-      return a < b ? -1 : a > b ? 1 : 0;
-    }
-    if (format === "time") {
-      const left = timeSeconds(value, rfc3339Time);
-      const right = timeSeconds(bound, rfc3339Time);
-      return left === undefined || right === undefined
-        ? undefined
-        : left < right
-          ? -1
-          : left > right
-            ? 1
-            : 0;
-    }
-    if (format === "iso-time") {
-      const left = timeSeconds(value, isoTime, false);
-      const right = timeSeconds(bound, isoTime, false);
-      return left === undefined || right === undefined
-        ? undefined
-        : left < right
-          ? -1
-          : left > right
-            ? 1
-            : 0;
-    }
-    return undefined;
+    if (format === "date") return compareOrder(value, bound);
+    const iso = format === "iso-time" || format === "iso-date-time";
+    const timestamp = format === "date-time" || format === "iso-date-time";
+    const parse = (input: string) =>
+      timestamp
+        ? dateTime(input, !iso)
+        : timePosition(input, iso ? isoTime : rfc3339Time, undefined, !iso);
+    const a = parse(value);
+    const b = parse(bound);
+    if (!a || !b) return undefined;
+    return (
+      compareOrder(a.second, b.second) ||
+      Number(a.leap) - Number(b.leap) ||
+      compareOrder(a.fraction, b.fraction)
+    );
   };
 
   const minimum = schema.formatMinimum;
@@ -154,19 +134,29 @@ export function validateFormatBounds(
   return true;
 }
 
-function timeSeconds(value: string, expression: RegExp, useTimezone = true): number | undefined {
+function compareOrder<T extends string | number>(a: T, b: T) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function timePosition(value: string, expression: RegExp, date?: string, useTimezone = true) {
   if (!validTime(value, expression)) return undefined;
-  const match = expression.exec(value);
-  if (!match) return undefined;
-  const [, hour, minute, second, timezone, sign, zoneHour = "0", zoneMinute = "0"] = match;
-  const offset =
-    !useTimezone || timezone?.toUpperCase() === "Z"
-      ? 0
-      : (sign === "+" ? 1 : -1) * (Number(zoneHour) * 60 + Number(zoneMinute));
-  return (
-    Date.UTC(2020, 0, 1, Number(hour), Number(minute) - offset, Number(second)) +
-    Number(`0.${second.split(".")[1] ?? "0"}`) * 1000
-  );
+  const [, hour, minute, seconds, , sign, zoneHour = "0", zoneMinute = "0"] =
+    expression.exec(value)!;
+  const offset = (sign === "-" ? -1 : 1) * (Number(zoneHour) * 60 + Number(zoneMinute));
+  const leap = seconds.startsWith("60");
+  const midnight = date ? Date.parse(`${date}T00:00:00Z`) / 1000 : 0;
+  const second =
+    midnight +
+    (Number(hour) * 60 + Number(minute) - (useTimezone ? offset : 0)) * 60 +
+    (leap ? 59 : Number(seconds.slice(0, 2)));
+  if (date && leap) {
+    // RFC 3339 permits leap seconds at the end of a UTC month. Offsets
+    // can place the same instant on a different local calendar date.
+    const utc = new Date(second * 1000);
+    const next = new Date((second + 1) * 1000);
+    if (utc.getUTCMonth() === next.getUTCMonth()) return undefined;
+  }
+  return { second, leap, fraction: seconds.split(".")[1]?.replace(/0+$/, "") ?? "" };
 }
 
 function validDate(value: string): boolean {
@@ -202,12 +192,14 @@ function validTime(value: string, expression: RegExp): boolean {
   return (utcMinutes + 1440) % 1440 === 1439;
 }
 
-function validDateTime(value: string, timezoneRequired: boolean): boolean {
+function dateTime(value: string, timezoneRequired: boolean) {
   const separator = value.search(/[Tt]/);
-  if (separator < 0 || /[Tt]/.test(value.slice(separator + 1))) return false;
+  if (separator < 0) return undefined;
   const date = value.slice(0, separator);
   const time = value.slice(separator + 1);
-  return validDate(date) && validTime(time, timezoneRequired ? rfc3339Time : isoTime);
+  return validDate(date)
+    ? timePosition(time, timezoneRequired ? rfc3339Time : isoTime, date)
+    : undefined;
 }
 
 function validUri(value: string, absolute: boolean): boolean {

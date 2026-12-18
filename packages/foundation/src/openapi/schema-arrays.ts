@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { SchemaEvaluation } from "./schema-unevaluated.ts";
 
 type ZodTypeAny = z.ZodType;
 type ConvertSchema = (schema: unknown) => ZodTypeAny;
@@ -6,6 +7,7 @@ type ConvertSchema = (schema: unknown) => ZodTypeAny;
 export function convertArraySchema(
   schema: Record<string, any>,
   convert: ConvertSchema,
+  evaluation: SchemaEvaluation,
 ): ZodTypeAny {
   const prefixItems = Array.isArray(schema.prefixItems)
     ? schema.prefixItems
@@ -73,11 +75,19 @@ export function convertArraySchema(
     const contains = convert(schema.contains);
     const minimum = schema.minContains ?? 1;
     const maximum = schema.maxContains;
-    arraySchema = arraySchema.superRefine((values: unknown[], ctx: z.RefinementCtx) => {
-      const count = values.reduce<number>(
-        (matches, value) => matches + Number(contains.safeParse(value).success),
-        0,
-      );
+    const base = arraySchema as ZodTypeAny;
+    arraySchema = z.any().transform((input, ctx) => {
+      const result = base.safeParse(input);
+      if (!result.success) {
+        for (const issue of result.error.issues) ctx.addIssue({ ...issue });
+        return z.NEVER;
+      }
+      let count = 0;
+      for (const [index, value] of (input as unknown[]).entries()) {
+        if (!contains.safeParse(value).success) continue;
+        count++;
+        evaluation.add(String(index));
+      }
       if (count < minimum) {
         ctx.addIssue({
           code: "custom",
@@ -90,6 +100,7 @@ export function convertArraySchema(
           message: `Array must contain at most ${maximum} matching item${maximum === 1 ? "" : "s"}`,
         });
       }
+      return result.data;
     });
   }
 
@@ -104,5 +115,6 @@ export function stableJson(value: unknown): string {
       .map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`)
       .join(",")}}`;
   }
-  return JSON.stringify(value);
+  if (typeof value === "number" && !Number.isFinite(value)) return String(value);
+  return JSON.stringify(value) ?? "undefined";
 }

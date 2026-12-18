@@ -87,6 +87,7 @@ describe("foundation diagnostics", () => {
     onTestFinished,
   }) => {
     const simulator = await createFoundationSimulationServer({
+      simulationRoutesPage: "/control/routes/",
       extendRouter(router) {
         router.get(["/", "/items//details/"], (_req, res) => res.send("ok"));
       },
@@ -96,7 +97,7 @@ describe("foundation diagnostics", () => {
     const dashboard = await (await fetch(`${base}/_simulation`)).text();
     const inventory = await (await fetch(`${base}/_simulation/info`)).json();
     for (const path of ["/", "/items//details/"]) {
-      const detailUrl = `/_simulation/GET${path}`;
+      const detailUrl = `/control/routes/GET${path}`;
       expect(dashboard).toContain(`href="${detailUrl}"`);
       expect(inventory).toMatchObject({
         routes: expect.arrayContaining([expect.objectContaining({ path, detailUrl })]),
@@ -241,7 +242,7 @@ describe("foundation diagnostics", () => {
   it("keeps the /_simulation namespace local while proxying application WebSocket upgrades", async ({
     onTestFinished,
   }) => {
-    const upstream = createServer((_req, res) => res.writeHead(404).end());
+    const upstream = createServer((req, res) => res.writeHead(200).end(req.url));
     const application = new WebSocketServer({ server: upstream });
     application.on("connection", (socket, request) => socket.send(request.url ?? ""));
     upstream.listen(0, "127.0.0.1");
@@ -260,6 +261,7 @@ describe("foundation diagnostics", () => {
       port: 0,
       proxyAndSave: `http://127.0.0.1:${address.port}`,
       simulationInfoPage: "/control/info",
+      simulationRoutesPage: "/control/routes/",
     })().listen(0);
     onTestFinished(() => simulator.ensureClose());
 
@@ -271,6 +273,8 @@ describe("foundation diagnostics", () => {
     const httpOrigin = `http://127.0.0.1:${simulator.port}`;
     const info = await fetch(`${httpOrigin}/control/info`);
     expect(await info.json()).toMatchObject({ version: 1, routes: [] });
+    const applicationRoute = await fetch(`${httpOrigin}/control/routes/GET/unclaimed`);
+    expect(await applicationRoute.text()).toBe("/control/routes/GET/unclaimed");
     const response = await fetch(`${httpOrigin}/_simulation/state`);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ type: "snapshot", state: {} });

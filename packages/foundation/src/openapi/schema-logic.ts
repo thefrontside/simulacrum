@@ -1,7 +1,9 @@
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 
 type ZodTypeAny = z.ZodType;
 type ConvertSchema = (schema: unknown) => ZodTypeAny;
+type ParseSchema = (schema: ZodTypeAny, value: unknown) => ReturnType<ZodTypeAny["safeParse"]>;
 
 // Passing a coerced value through an intersection can throw on merge. Early
 // Zod 4 pipes can also drop earlier issues when the next schema is a union.
@@ -20,10 +22,98 @@ export function parseInSequence(schemas: ZodTypeAny[]): ZodTypeAny {
   });
 }
 
+export function parseConjunction(
+  schemas: ZodTypeAny[],
+  parse: ParseSchema,
+  recheck?: ParseSchema,
+): ZodTypeAny {
+  return z.any().transform((value, ctx) => parseTogether(schemas, value, ctx, parse, recheck));
+}
+
+const safeParse: ParseSchema = (schema, value) => schema.safeParse(value);
+
+// Each conjunct sees the submitted value. Combine independent conversions,
+// then check that the combined result satisfies branches whose output differs.
+export function parseTogether(
+  schemas: ZodTypeAny[],
+  input: unknown,
+  ctx: z.RefinementCtx,
+  parse: ParseSchema = safeParse,
+  recheck: ParseSchema = safeParse,
+): unknown {
+  const results = schemas.map((schema) => parse(schema, input));
+  let output = input;
+  for (const result of results) {
+    if (!result.success) continue;
+    output = mergeOutput(input, output, result.data, ctx);
+    if (ctx.issues.length > 0) return z.NEVER;
+  }
+
+  const decoded = !isDeepStrictEqual(input, output);
+  for (const [index, schema] of schemas.entries()) {
+    const original = results[index]!;
+    if (original.success && isDeepStrictEqual(original.data, output)) continue;
+    const result = original.success
+      ? recheck(schema, output)
+      : decoded
+        ? parse(schema, output)
+        : original;
+    if (!result.success) {
+      addIssues(result, ctx);
+      return z.NEVER;
+    }
+    if (!isDeepStrictEqual(result.data, output)) {
+      ctx.addIssue({ code: "custom", message: "Incompatible schema conversions" });
+      return z.NEVER;
+    }
+  }
+  return output;
+}
+
+function mergeOutput(
+  input: unknown,
+  left: unknown,
+  right: unknown,
+  ctx: z.RefinementCtx,
+  path: (string | number)[] = [],
+): unknown {
+  if (isDeepStrictEqual(left, right) || isDeepStrictEqual(input, right)) return left;
+  if (isDeepStrictEqual(input, left)) return right;
+  if (
+    Array.isArray(input) &&
+    Array.isArray(left) &&
+    Array.isArray(right) &&
+    left.length === right.length &&
+    left.length === input.length
+  ) {
+    return left.map((item, index) =>
+      mergeOutput(input[index], item, right[index], ctx, [...path, index]),
+    );
+  }
+  if (isRecord(input) && isRecord(left) && isRecord(right)) {
+    return Object.fromEntries(
+      [...new Set([...Object.keys(left), ...Object.keys(right)])].map((key) => [
+        key,
+        mergeOutput(input[key], left[key], right[key], ctx, [...path, key]),
+      ]),
+    );
+  }
+  ctx.addIssue({ code: "custom", path, message: "Incompatible schema conversions" });
+  return z.NEVER;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object") return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === null || prototype === Object.prototype;
+}
+
 export function applyLogicalKeywords(
   schema: Record<string, any>,
   base: ZodTypeAny,
   convert: ConvertSchema,
+  parse: ParseSchema,
+  recheck: ParseSchema,
 ): ZodTypeAny {
   if (
     schema.not === undefined &&
@@ -45,25 +135,22 @@ export function applyLogicalKeywords(
     ([property, dependentSchema]) => [property, convert(dependentSchema)] as const,
   );
 
-  // Branch selection and property presence depend on the submitted input.
-  const assertions = z.any().superRefine((value, ctx) => {
+  return z.any().transform((value, ctx) => {
     if (notSchema?.safeParse(value).success) {
       ctx.addIssue({ code: "custom", message: "Value must not match the excluded schema" });
     }
 
+    const applied = [base];
     if (condition) {
-      const branch = condition.safeParse(value).success ? thenSchema : elseSchema;
-      if (branch) addIssues(branch.safeParse(value), ctx);
+      const branch = parse(condition, value).success ? thenSchema : elseSchema;
+      if (branch) applied.push(branch);
     }
 
-    if (!value || typeof value !== "object" || Array.isArray(value)) return;
-    const record = value as Record<string, unknown>;
-
-    if (schema.dependentRequired) {
-      for (const [property, requiredNames] of Object.entries(schema.dependentRequired)) {
-        if (!Object.hasOwn(record, property) || !Array.isArray(requiredNames)) continue;
+    if (isRecord(value)) {
+      for (const [property, requiredNames] of Object.entries(schema.dependentRequired ?? {})) {
+        if (!Object.hasOwn(value, property) || !Array.isArray(requiredNames)) continue;
         for (const requiredName of requiredNames) {
-          if (Object.hasOwn(record, requiredName)) continue;
+          if (Object.hasOwn(value, requiredName)) continue;
           ctx.addIssue({
             code: "custom",
             path: [requiredName as string],
@@ -71,20 +158,25 @@ export function applyLogicalKeywords(
           });
         }
       }
-    }
-
-    for (const [property, dependentSchema] of dependentSchemas) {
-      if (Object.hasOwn(record, property)) addIssues(dependentSchema.safeParse(value), ctx);
-    }
-
-    if (propertyNames) {
-      for (const property of Object.keys(record)) {
-        const result = propertyNames.safeParse(property);
-        if (!result.success) addIssues(result, ctx, [property]);
+      for (const [property, dependentSchema] of dependentSchemas) {
+        if (Object.hasOwn(value, property)) applied.push(dependentSchema);
+      }
+      if (propertyNames) {
+        for (const property of Object.keys(value)) {
+          addIssues(propertyNames.safeParse(property), ctx, [property]);
+        }
       }
     }
+
+    if (ctx.issues.length > 0) return z.NEVER;
+    return parseTogether(
+      applied,
+      value,
+      ctx,
+      (schema, value) => (schema === base ? base.safeParse(value) : parse(schema, value)),
+      recheck,
+    );
   });
-  return parseInSequence([assertions, base]);
 }
 
 function addIssues(

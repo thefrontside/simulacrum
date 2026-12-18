@@ -101,18 +101,23 @@ const sequentialMediaTypes = new Set([
 export function streamingFeature(
   operation: Operation,
   selected: SelectedContent,
+  contentType?: string,
 ): string | undefined {
   if (operation.version !== "3.2") return;
-  const type = normalizeMediaType(selected.mediaType);
+  const type = normalizeMediaType(contentType ?? selected.mediaType);
   const keyword = ["itemSchema", "itemEncoding", "prefixEncoding"].find(
     (key) => key in selected.entry,
   );
   if (!keyword && (!type || !sequentialMediaTypes.has(type))) return;
-  return `Unsupported streaming media type ${selected.mediaType}${keyword ? " (" + keyword + ")" : ""}`;
+  return `Unsupported streaming media type ${type ?? selected.mediaType}${keyword ? " (" + keyword + ")" : ""}`;
 }
 
-export function warnForStreaming(operation: Operation, selected: SelectedContent) {
-  const reason = streamingFeature(operation, selected);
+export function warnForStreaming(
+  operation: Operation,
+  selected: SelectedContent,
+  contentType?: string,
+) {
+  const reason = streamingFeature(operation, selected, contentType);
   if (!reason) return false;
   const name = operation.operationId ? ` (${operation.operationId})` : "";
   console.warn(

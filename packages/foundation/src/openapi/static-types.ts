@@ -9,10 +9,14 @@ type AnyRecord = object;
 export type OpenApiSchemaType<Schema, Document = Schema> = Schema extends AnyRecord
   ? Schema extends { $ref: infer Ref extends string }
     ? OpenApiSchemaType<ResolveJsonPointer<Document, Ref>, Document>
-    : Schema extends { nullable: true }
+    : Schema extends { nullable: true; type: string }
       ?
           | OpenApiSchemaTypeWithoutNullable<Schema, Document>
-          | (Document extends { openapi: `3.${1 | 2}.${string}` } ? never : null)
+          | (Document extends { openapi: `3.${1 | 2}.${string}` }
+              ? never
+              : Schema extends { const: unknown } | { enum: readonly unknown[] }
+                ? never
+                : null)
       : OpenApiSchemaTypeWithoutNullable<Schema, Document>
   : unknown;
 
@@ -62,25 +66,46 @@ type OpenApiTuple<
   Document,
   Schema,
   Items extends unknown[] = [],
-> = Schema extends { maxItems: Items["length"] }
-  ? Items
-  : Prefix extends readonly [infer Head, ...infer Tail]
-    ?
-        | (Schema extends { minItems: number }
-            ? Schema["minItems"] extends Items["length"]
-              ? Items
-              : never
-            : Items)
-        | OpenApiTuple<
-            Tail,
-            Rest,
-            Document,
-            Schema extends { minItems: Items["length"] } ? Omit<Schema, "minItems"> : Schema,
-            [...Items, OpenApiSchemaType<Head, Document>]
-          >
-    : Rest extends false
-      ? Items
-      : [...Items, ...OpenApiSchemaType<Rest, Document>[]];
+  RestItems extends unknown[] = [],
+> = Schema extends { minItems: Items["length"] }
+  ? OpenApiTuple<Prefix, Rest, Document, Omit<Schema, "minItems">, Items, RestItems>
+  : Schema extends { maxItems: Items["length"] }
+    ? AllowedTupleLength<Schema, Items>
+    : Prefix extends readonly [infer Head, ...infer Tail]
+      ?
+          | AllowedTupleLength<Schema, Items>
+          | OpenApiTuple<
+              Tail,
+              Rest,
+              Document,
+              Schema,
+              [...Items, OpenApiSchemaType<Head, Document>]
+            >
+      : Rest extends false
+        ? AllowedTupleLength<Schema, Items>
+        : Schema extends { minItems: number } | { maxItems: number }
+          ? RestItems["length"] extends 32
+            ? // Keep inference usable for schemas declaring very large arrays.
+              [...Items, ...OpenApiSchemaType<Rest, Document>[]]
+            :
+                | AllowedTupleLength<Schema, Items>
+                | OpenApiTuple<
+                    [],
+                    Rest,
+                    Document,
+                    Schema,
+                    [...Items, OpenApiSchemaType<Rest, Document>],
+                    [...RestItems, unknown]
+                  >
+          : [...Items, ...OpenApiSchemaType<Rest, Document>[]];
+
+type AllowedTupleLength<Schema, Items extends unknown[]> = Schema extends {
+  minItems: infer Min extends number;
+}
+  ? number extends Min
+    ? Items
+    : never
+  : Items;
 
 type OpenApiArrayType<Schema, Document> = Schema extends {
   prefixItems: infer Prefix extends readonly unknown[];
@@ -256,12 +281,23 @@ type StatusNumber<Status extends PropertyKey> = Status extends number
     ? Number
     : Status extends `${infer Category extends 1 | 2 | 3 | 4 | 5}XX`
       ? NumericString<`${Category}${Digit}${Digit}`>
-      : number;
+      : string extends Status
+        ? number
+        : never;
+
+type StatusForEntry<Status extends PropertyKey, Responses> = Status extends `${1 | 2 | 3 | 4 | 5}XX`
+  ? Exclude<StatusNumber<Status>, StatusNumber<Exclude<keyof Responses, `${string}XX` | "default">>>
+  : Status extends "default"
+    ? Exclude<
+        StatusNumber<"1XX" | "2XX" | "3XX" | "4XX" | "5XX">,
+        StatusNumber<Exclude<keyof Responses, "default">>
+      >
+    : StatusNumber<Status>;
 
 type OpenApiResponseForOperation<Operation, Document> = Operation extends infer CurrentOperation
   ? {
       [Status in keyof ResponsesOf<CurrentOperation> & PropertyKey]: {
-        status: StatusNumber<Status>;
+        status: StatusForEntry<Status, ResponsesOf<CurrentOperation>>;
         json: ResponseBodyForEntry<ResponseEntry<ResponsesOf<CurrentOperation>, Status>, Document>;
       };
     }[keyof ResponsesOf<CurrentOperation> & PropertyKey]
@@ -303,18 +339,19 @@ type ParametersOf<Operation> = Operation extends {
 
 type PathParametersNotOverridden<PathParameters, OperationParameters, Document> =
   PathParameters extends unknown
-    ? ResolvedParameter<PathParameters, Document> extends {
-        name: infer PathName;
-        in: infer PathLocation;
-      }
-      ? Extract<
-          ResolvedParameter<OperationParameters, Document>,
-          { name: PathName; in: PathLocation }
-        > extends never
-        ? PathParameters
-        : never
+    ? ParameterIdentity<ResolvedParameter<PathParameters, Document>> extends ParameterIdentity<
+        ResolvedParameter<OperationParameters, Document>
+      >
+      ? never
       : PathParameters
     : never;
+
+type ParameterIdentity<Parameter> = Parameter extends {
+  name: infer Name extends string;
+  in: infer Location extends string;
+}
+  ? `${Location}:${Location extends "header" ? Lowercase<Name> : Name}`
+  : never;
 
 type ResolvedParameter<Parameter, Document> = Parameter extends {
   $ref: infer Ref extends string;

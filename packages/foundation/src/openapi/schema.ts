@@ -2,8 +2,8 @@ import type { OpenApiVersion } from "./document.ts";
 import { z } from "zod";
 import { convertArraySchema, stableJson } from "./schema-arrays.ts";
 import { validateFormatBounds, validateOpenApiFormat } from "./schema-formats.ts";
-import { applyLogicalKeywords, parseInSequence } from "./schema-logic.ts";
-import { applyUnevaluatedKeywords, type EvaluationScope } from "./schema-unevaluated.ts";
+import { applyLogicalKeywords, parseConjunction, parseInSequence } from "./schema-logic.ts";
+import { SchemaEvaluation } from "./schema-unevaluated.ts";
 import { annotationSchemaKeywords, recognizedSchemaKeywords } from "./schema-keywords.ts";
 
 type ZodTypeAny = z.ZodType;
@@ -61,6 +61,11 @@ export function createOpenApiSchemaConverter(options: SchemaOptions) {
 }
 
 class SchemaConverter {
+  private readonly evaluation = new SchemaEvaluation();
+  private readonly parseSubschema = (schema: ZodTypeAny, value: unknown) =>
+    this.evaluation.parse(schema, value);
+  private readonly recheckSubschema = (schema: ZodTypeAny, value: unknown) =>
+    this.evaluation.parseWithoutCoverage(schema, value);
   private readonly cache = new WeakMap<object, Map<string, ZodTypeAny>>();
   private readonly schemaIds = new WeakMap<object, number>();
   private nextSchemaId = 0;
@@ -93,6 +98,7 @@ class SchemaConverter {
     // A lazy placeholder lets a schema refer back to itself through a component.
     const placeholder = z.lazy(() => schemaCache.get(cacheKey) ?? z.never());
     schemaCache.set(cacheKey, placeholder);
+    this.evaluation.link(placeholder, () => schemaCache.get(cacheKey) ?? z.never());
 
     const previousScope = this.dynamicScope;
     const previousBaseUri = this.baseUri;
@@ -112,6 +118,9 @@ class SchemaConverter {
       }
       schemaCache.set(cacheKey, converted);
       return converted;
+    } catch (error) {
+      schemaCache.delete(cacheKey);
+      throw error;
     } finally {
       this.dynamicScope = previousScope;
       this.baseUri = previousBaseUri;
@@ -189,12 +198,17 @@ class SchemaConverter {
       (keyword) => !annotationSchemaKeywords.has(keyword) && !keyword.startsWith("x-"),
     );
     if (!hasAssertions) {
-      return this.postProcessSchema(schema, referenced, dynamicScope, baseUri);
+      return this.postProcessSchema(
+        schema,
+        parseConjunction([referenced], this.parseSubschema, this.recheckSubschema),
+        dynamicScope,
+        baseUri,
+      );
     }
     const siblingSchema = this.convertObject(siblings, dynamicScope, baseUri, false);
     return this.postProcessSchema(
       schema,
-      parseInSequence([referenced, siblingSchema]),
+      parseConjunction([referenced, siblingSchema], this.parseSubschema, this.recheckSubschema),
       dynamicScope,
       baseUri,
     );
@@ -230,6 +244,7 @@ class SchemaConverter {
     if (
       schema.nullable === true &&
       allowsOpenApi30Keywords(this.options.version) &&
+      (this.options.version === undefined || schema.type !== undefined) &&
       !isNullSchema(schema)
     )
       result = result.nullable();
@@ -237,15 +252,18 @@ class SchemaConverter {
     const stages: ZodTypeAny[] = [];
     if (schema.const !== undefined) stages.push(this.enumSchema([schema.const]));
     if (Array.isArray(schema.enum)) stages.push(this.enumSchema(schema.enum));
-    if (schema.oneOf) stages.push(this.oneOfSchema(schema.oneOf));
+    if (schema.oneOf) stages.push(this.unionSchema(schema.oneOf, true));
     if (schema.anyOf) stages.push(this.unionSchema(schema.anyOf));
     for (const branch of schema.allOf ?? []) stages.push(this.convert(branch));
 
-    // Untyped constraints such as minimum apply after the branch has decoded the wire value.
     if (stages.length > 0) {
       if (schema.type !== undefined) stages.unshift(result);
-      else if (!(result instanceof z.ZodAny)) stages.push(result);
-      result = parseInSequence(stages);
+      const composed = parseConjunction(stages, this.parseSubschema, this.recheckSubschema);
+      // Untyped constraints apply to the value decoded by the typed branches.
+      result =
+        schema.type === undefined && !(result instanceof z.ZodAny)
+          ? parseInSequence([composed, result])
+          : composed;
     }
 
     return postprocess ? this.postProcessSchema(schema, result, dynamicScope, baseUri) : result;
@@ -257,34 +275,20 @@ class SchemaConverter {
     dynamicScope: object[],
     baseUri: string | undefined,
   ): ZodTypeAny {
-    let result = applyLogicalKeywords(schema, initial, (nestedSchema) =>
-      this.convert(nestedSchema, dynamicScope, baseUri),
+    const convert = (nested: unknown) => this.convert(nested, dynamicScope, baseUri);
+    const result = applyLogicalKeywords(
+      schema,
+      initial,
+      convert,
+      this.parseSubschema,
+      this.recheckSubschema,
     );
-    if (schema.unevaluatedProperties !== undefined || schema.unevaluatedItems !== undefined) {
-      result = applyUnevaluatedKeywords(
-        schema,
-        result,
-        this.evaluationScope(dynamicScope, baseUri),
-      );
-    }
-
-    if (schema.default !== undefined && this.options.mode !== "response") {
-      result = result.prefault(schema.default);
-    }
-
-    return result;
-  }
-
-  private evaluationScope(anchors: object[], baseUri: string | undefined): EvaluationScope {
-    return {
-      convert: (schema) => this.convert(schema, anchors, baseUri),
-      resolve: (schema) => this.resolveReference(schema, anchors, baseUri),
-      child: (schema) =>
-        this.evaluationScope(
-          schema.$dynamicAnchor && !anchors.includes(schema) ? [...anchors, schema] : anchors,
-          resolveSchemaBaseUri(schema.$id, baseUri),
-        ),
-    };
+    return this.evaluation.wrap(
+      schema,
+      result,
+      convert,
+      this.options.mode === "response" ? undefined : schema.default,
+    );
   }
 
   private typeSchema(schema: Record<string, any>): ZodTypeAny {
@@ -300,7 +304,11 @@ class SchemaConverter {
       case "boolean":
         return this.booleanSchema();
       case "array":
-        return convertArraySchema(schema, (nestedSchema) => this.convert(nestedSchema));
+        return convertArraySchema(
+          schema,
+          (nestedSchema) => this.convert(nestedSchema),
+          this.evaluation,
+        );
       case "object":
         return this.objectSchema(schema);
       default:
@@ -349,7 +357,11 @@ class SchemaConverter {
     ) {
       validators.push({
         applies: Array.isArray,
-        schema: convertArraySchema(schema, (nestedSchema) => this.convert(nestedSchema)),
+        schema: convertArraySchema(
+          schema,
+          (nestedSchema) => this.convert(nestedSchema),
+          this.evaluation,
+        ),
       });
     }
     if (
@@ -448,9 +460,21 @@ class SchemaConverter {
       numberSchema = numberSchema.refine(Number.isInteger, "Expected an integer");
     }
     if (!this.options.coerce) return numberSchema;
-    return z.preprocess((value) => {
+    return z.preprocess((value, ctx) => {
       if (typeof value !== "string" || value.trim() === "") return value;
       const number = Number(value);
+      if (schema.format === "int64" && !Number.isNaN(number)) {
+        const exact = /^[+-]?\d+$/.test(value.trim())
+          ? Number.isInteger(number) && BigInt(value) === BigInt(number)
+          : false;
+        if (!exact) {
+          ctx.addIssue({
+            code: "custom",
+            message: "Expected an int64 decimal representable as a number",
+          });
+          return z.NEVER;
+        }
+      }
       return Number.isNaN(number) ? value : number;
     }, numberSchema);
   }
@@ -510,20 +534,21 @@ class SchemaConverter {
         additionalProperties && typeof additionalProperties === "object"
           ? this.convert(additionalProperties)
           : undefined;
-      objectSchema = objectSchema.superRefine(
-        (value: Record<string, unknown>, ctx: z.RefinementCtx) => {
-          for (const [key, item] of Object.entries(value)) {
-            const matchingPatterns = patterns.filter(([pattern]) => pattern.test(key));
-            for (const [, validator] of matchingPatterns) {
-              const result = validator.safeParse(item);
-              if (!result.success) {
-                for (const issue of result.error.issues) {
-                  ctx.addIssue({ ...issue, path: [key, ...issue.path] });
-                }
-              }
-            }
-
-            if (matchingPatterns.length > 0 || Object.hasOwn(shape, key)) continue;
+      const base = objectSchema as ZodTypeAny;
+      objectSchema = z.any().transform((input, ctx) => {
+        const parsed = base.safeParse(input);
+        if (!parsed.success) {
+          for (const issue of parsed.error.issues) ctx.addIssue({ ...issue });
+          return z.NEVER;
+        }
+        const value = parsed.data as Record<string, unknown>;
+        const raw = input as Record<string, unknown>;
+        for (const [key, item] of Object.entries(value)) {
+          const matching = patterns
+            .filter(([pattern]) => pattern.test(key))
+            .map(([, validator]) => validator);
+          const declared = Object.hasOwn(shape, key);
+          if (matching.length === 0 && !declared) {
             if (additionalProperties === false) {
               ctx.addIssue({
                 code: "unrecognized_keys",
@@ -532,64 +557,70 @@ class SchemaConverter {
                 path: [key],
                 message: `Unrecognized key: ${key}`,
               });
-            } else if (additional) {
-              const result = additional.safeParse(item);
-              if (!result.success) {
-                for (const issue of result.error.issues) {
-                  ctx.addIssue({ ...issue, path: [key, ...issue.path] });
-                }
-              }
             }
+            if (additional) matching.push(additional);
           }
-        },
-      );
+          if (matching.length === 0) continue;
+          // Include the declared property's conversion when it also matches a pattern.
+          const validators = declared ? [shape[key]!, ...matching] : matching;
+          const result = parseConjunction(validators, (validator, value) =>
+            validator.safeParse(value),
+          ).safeParse(Object.hasOwn(raw, key) ? raw[key] : item);
+          if (result.success) {
+            value[key] = result.data;
+          } else {
+            for (const issue of result.error.issues)
+              ctx.addIssue({ ...issue, path: [key, ...issue.path] });
+          }
+        }
+        return value;
+      });
     }
 
-    if (required.size > 0) {
-      objectSchema = objectSchema.superRefine(
-        (value: Record<string, unknown>, ctx: z.RefinementCtx) => {
-          for (const name of required) {
-            // Some Zod 4 versions materialize missing object fields as undefined.
-            if (Object.hasOwn(value, name) && value[name] !== undefined) continue;
-            ctx.addIssue({
-              code: "custom",
-              path: [name],
-              message: `Property '${name}' is required`,
-            });
-          }
-        },
-      );
-    }
+    if (
+      required.size === 0 &&
+      schema.minProperties === undefined &&
+      schema.maxProperties === undefined
+    )
+      return objectSchema;
 
-    if (schema.minProperties !== undefined || schema.maxProperties !== undefined) {
-      objectSchema = objectSchema.superRefine(
-        (value: Record<string, unknown>, ctx: z.RefinementCtx) => {
-          const count = Object.keys(value).length;
-          if (schema.minProperties !== undefined && count < schema.minProperties) {
-            ctx.addIssue({
-              code: "too_small",
-              input: value,
-              minimum: schema.minProperties,
-              inclusive: true,
-              origin: "object",
-              message: "Too few properties",
-            });
-          }
-          if (schema.maxProperties !== undefined && count > schema.maxProperties) {
-            ctx.addIssue({
-              code: "too_big",
-              input: value,
-              maximum: schema.maxProperties,
-              inclusive: true,
-              origin: "object",
-              message: "Too many properties",
-            });
-          }
-        },
-      );
-    }
+    const base = objectSchema as ZodTypeAny;
+    return z.any().transform((input, ctx) => {
+      const result = base.safeParse(input);
+      if (!result.success) {
+        for (const issue of result.error.issues) ctx.addIssue({ ...issue });
+        return z.NEVER;
+      }
 
-    return objectSchema;
+      const value = result.data as Record<string, unknown>;
+      for (const name of required) {
+        // Some Zod 4 versions materialize missing object fields as undefined.
+        if (Object.hasOwn(value, name) && value[name] !== undefined) continue;
+        ctx.addIssue({ code: "custom", path: [name], message: `Property '${name}' is required` });
+      }
+      const count = Object.keys(value).length;
+      if (schema.minProperties !== undefined && count < schema.minProperties) {
+        ctx.addIssue({
+          code: "too_small",
+          input: value,
+          minimum: schema.minProperties,
+          inclusive: true,
+          origin: "object",
+          message: "Too few properties",
+        });
+      }
+      if (schema.maxProperties !== undefined && count > schema.maxProperties) {
+        ctx.addIssue({
+          code: "too_big",
+          input: value,
+          maximum: schema.maxProperties,
+          inclusive: true,
+          origin: "object",
+          message: "Too many properties",
+        });
+      }
+      return value;
+    });
   }
 
   private enumSchema(values: unknown[]): ZodTypeAny {
@@ -618,28 +649,33 @@ class SchemaConverter {
     return this.unionSchemas(schemas);
   }
 
-  private unionSchema(schemas: unknown[]): ZodTypeAny {
-    return this.unionSchemas(schemas.map((schema) => this.convert(schema)));
-  }
-
-  private oneOfSchema(schemas: unknown[]): ZodTypeAny {
+  private unionSchema(schemas: unknown[], exclusive = false): ZodTypeAny {
     const converted = schemas.map((schema) => this.convert(schema));
-    if (converted.length <= 1) return converted[0] ?? z.never();
-
+    if (converted.length === 0) return z.never();
+    if (converted.length === 1) {
+      return parseConjunction(converted, this.parseSubschema, this.recheckSubschema);
+    }
+    const union = this.unionSchemas(converted);
     return z.any().transform((value, ctx) => {
-      const results = converted.map((schema) => schema.safeParse(value));
-      const matches = results.filter((result) => result.success);
-      if (matches.length === 1) return matches[0]!.data;
-      if (matches.length === 0) {
-        ctx.addIssue({
-          code: "invalid_union",
-          input: value,
-          errors: results.map((result) => result.error?.issues ?? []),
-          message: "Value must match one schema",
-        });
-      } else {
-        ctx.addIssue({ code: "custom", message: "Value must match exactly one schema" });
+      if (exclusive || this.evaluation.tracking) {
+        const results = converted.map((schema) => this.parseSubschema(schema, value));
+        const matches = results.filter((result) => result.success);
+        if (matches.length > 0 && (!exclusive || matches.length === 1)) return matches[0]!.data;
+        if (matches.length > 1) {
+          ctx.addIssue({ code: "custom", message: "Value must match exactly one schema" });
+        } else {
+          ctx.addIssue({
+            code: "invalid_union",
+            input: value,
+            errors: results.map((result) => result.error?.issues ?? []),
+            message: "Value must match one schema",
+          });
+        }
+        return z.NEVER;
       }
+      const result = union.safeParse(value);
+      if (result.success) return result.data;
+      for (const issue of result.error.issues) ctx.addIssue({ ...issue });
       return z.NEVER;
     });
   }

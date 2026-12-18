@@ -134,16 +134,16 @@ function* referencedSchemas(
   schema: unknown,
   resolveRef: SamplingContext["resolveRef"],
   baseUri?: string,
-): Iterable<Record<string, any>> {
+): Iterable<{ schema: Record<string, any>; baseUri: string | undefined }> {
   const seen = new Set<object>();
   while (schema && typeof schema === "object" && !seen.has(schema)) {
     seen.add(schema);
     const current = schema as Record<string, any>;
-    yield current;
+    baseUri = resolveBaseUri(current.$id, baseUri);
+    yield { schema: current, baseUri };
 
     const ref = current.$ref ?? current.$dynamicRef;
     if (typeof ref !== "string") break;
-    baseUri = resolveBaseUri(current.$id, baseUri);
     schema = resolveRef(ref, baseUri);
   }
 }
@@ -154,7 +154,7 @@ function validatedHint(schema: Record<string, any>, context: SamplingContext): u
   if (byBaseUri.has(baseUri)) return byBaseUri.get(baseUri);
 
   let validHint: unknown;
-  for (const source of referencedSchemas(schema, resolveRef, baseUri)) {
+  for (const { schema: source } of referencedSchemas(schema, resolveRef, baseUri)) {
     const examples = Array.isArray(source.examples) ? source.examples : [];
     validHint = [...examples, source.example, source.default].find(
       (candidate) =>
@@ -267,7 +267,7 @@ function generateUnion(
   for (const branch of branches) {
     if (branch === false) continue;
     let finite = false;
-    for (const source of referencedSchemas(branch, scoped.resolveRef, scoped.baseUri)) {
+    for (const { schema: source } of referencedSchemas(branch, scoped.resolveRef, scoped.baseUri)) {
       const values = source.const !== undefined ? [source.const] : source.enum;
       if (Array.isArray(values)) {
         finite = true;
@@ -295,11 +295,18 @@ function generateUnion(
 }
 
 function isWriteOnly(schema: unknown, context: SamplingContext, seen = new Set<object>()): boolean {
-  for (const current of referencedSchemas(schema, context.resolveRef, context.baseUri)) {
+  for (const { schema: current, baseUri } of referencedSchemas(
+    schema,
+    context.resolveRef,
+    context.baseUri,
+  )) {
     if (seen.has(current)) continue;
     seen.add(current);
     if (current.writeOnly === true) return true;
-    if (current.allOf?.some((branch: unknown) => isWriteOnly(branch, context, seen))) return true;
+    if (
+      current.allOf?.some((branch: unknown) => isWriteOnly(branch, { ...context, baseUri }, seen))
+    )
+      return true;
   }
   return false;
 }
@@ -313,7 +320,18 @@ function generateObject(schema: any, context: SamplingContext): Record<string, u
   const required = new Set<string>(
     Array.isArray(schema.required) ? schema.required.map(String) : [],
   );
-  const result: Record<string, unknown> = {};
+  const result: Record<string, unknown> = Object.create(null);
+  const patterns = Object.entries(schema.patternProperties ?? {}).map(
+    ([pattern, property]) => [new RegExp(pattern), property] as const,
+  );
+  const schemaForKey = (name: string, declared: unknown = undefined) => {
+    const matches = patterns
+      .filter(([pattern]) => pattern.test(name))
+      .map(([, property]) => property);
+    if (declared !== undefined) matches.unshift(declared);
+    if (matches.length === 0) return schema.additionalProperties;
+    return matches.reduce((combined, property) => mergeSchemas(combined, property));
+  };
 
   for (const [name, propertySchema] of properties) {
     if (isWriteOnly(propertySchema, context)) continue;
@@ -323,7 +341,7 @@ function generateObject(schema: any, context: SamplingContext): Record<string, u
       faker.number.int({ min: 0, max: 4 }) === 0
     )
       continue;
-    const value = generate(propertySchema, { ...context, propertyName: name });
+    const value = generate(schemaForKey(name, propertySchema), { ...context, propertyName: name });
     if (value === skipSample && !required.has(name)) continue;
     result[name] = value === skipSample ? {} : value;
   }
@@ -331,10 +349,11 @@ function generateObject(schema: any, context: SamplingContext): Record<string, u
   const additional = schema.additionalProperties;
   for (const name of required) {
     if (Object.hasOwn(schema.properties ?? {}, name)) continue;
+    const property = schemaForKey(name);
     result[name] =
-      additional === undefined
+      property === undefined
         ? faker.lorem.word()
-        : generate(additional, { ...context, propertyName: name });
+        : generate(property, { ...context, propertyName: name });
   }
 
   if (additional !== false) {
@@ -354,7 +373,7 @@ function generateObject(schema: any, context: SamplingContext): Record<string, u
       )
         index++;
       const name = `${key}${index++}`;
-      result[name] = generate(additional ?? true, { ...context, propertyName: name });
+      result[name] = generate(schemaForKey(name) ?? true, { ...context, propertyName: name });
     }
   }
 
@@ -371,13 +390,16 @@ function generateObject(schema: any, context: SamplingContext): Record<string, u
 }
 
 function generateArray(schema: any, context: SamplingContext): unknown[] {
-  const prefixItems = Array.isArray(schema.prefixItems) ? schema.prefixItems : [];
+  const legacy = Array.isArray(schema.items);
+  const prefixItems = schema.prefixItems ?? (legacy ? schema.items : []);
+  const rest = legacy ? (schema.additionalItems ?? true) : (schema.items ?? true);
   const minItems = Math.max(0, Number.isInteger(schema.minItems) ? schema.minItems : 0);
   const maxItems = Number.isInteger(schema.maxItems)
     ? Math.max(0, schema.maxItems)
     : Number.POSITIVE_INFINITY;
   const minContains = schema.contains === undefined ? 0 : (schema.minContains ?? 1);
-  const preferred = Math.min(maxItems, Math.max(prefixItems.length, 1));
+  const maxContains = schema.contains === undefined ? Infinity : (schema.maxContains ?? Infinity);
+  const preferred = Math.min(maxItems, maxContains, Math.max(prefixItems.length, 1));
   const length = Math.max(minItems, minContains, preferred);
   if (length > 1000) {
     throw new Error(`Cannot generate an array with ${length} items (limit is 1000)`);
@@ -389,24 +411,34 @@ function generateArray(schema: any, context: SamplingContext): unknown[] {
   }
   const result: unknown[] = [];
 
-  const contains = minContains > 0 ? context.convert(schema.contains, context.baseUri) : undefined;
+  const contains =
+    schema.contains === undefined ? undefined : context.convert(schema.contains, context.baseUri);
   let matches = 0;
   for (let index = 0; index < length || matches < minContains; index += 1) {
     if (index >= maxItems || index >= 1000) break;
-    const itemSchema = prefixItems[index] ?? schema.items ?? true;
+    const itemSchema = prefixItems[index] ?? rest;
     if (itemSchema === false) break;
     let value = generate(itemSchema, context);
-    if (contains && matches < minContains) {
+    if (contains) {
       let matched = contains.safeParse(value).success;
-      if (!matched) {
+      if (!matched && matches < minContains) {
         const candidate = generate(mergeSchemas(itemSchema, schema.contains), context);
-        if (context.convert(itemSchema, context.baseUri).safeParse(candidate).success) {
+        if (
+          context.convert(itemSchema, context.baseUri).safeParse(candidate).success &&
+          contains.safeParse(candidate).success
+        ) {
           value = candidate;
-          matched = contains.safeParse(candidate).success;
+          matched = true;
+        } else if (index >= prefixItems.length && index >= length) break;
+      }
+      if (matched && matches >= maxContains) {
+        for (let attempt = 0; attempt < maxMockAttempts && matched; attempt++) {
+          value = generate(itemSchema, context, false);
+          matched = contains.safeParse(value).success;
         }
+        if (matched && result.length >= minItems && matches >= minContains) break;
       }
       if (matched) matches++;
-      else if (index >= prefixItems.length) break;
     }
     if (value !== skipSample) result.push(value);
   }
@@ -542,6 +574,15 @@ function propertyString(name: string, { faker, personNames }: SamplingContext): 
   return undefined;
 }
 
+function nextNumber(value: number): number {
+  if (value === Infinity) return value;
+  if (value === 0) return Number.MIN_VALUE;
+  const bits = new DataView(new ArrayBuffer(8));
+  bits.setFloat64(0, value);
+  bits.setBigUint64(0, bits.getBigUint64(0) + (value > 0 ? 1n : -1n));
+  return bits.getFloat64(0);
+}
+
 function generateNumber(
   { faker, version }: SamplingContext,
   schema: any,
@@ -551,16 +592,10 @@ function generateNumber(
   let max = typeof schema.maximum === "number" ? schema.maximum : Number.POSITIVE_INFINITY;
   const { lower, upper } = exclusiveBounds(schema, version);
   if (typeof lower === "number") {
-    min = Math.max(
-      min,
-      integer ? Math.floor(lower) + 1 : lower + Math.max(1, Math.abs(lower)) * Number.EPSILON,
-    );
+    min = Math.max(min, nextNumber(lower));
   }
   if (typeof upper === "number") {
-    max = Math.min(
-      max,
-      integer ? Math.ceil(upper) - 1 : upper - Math.max(1, Math.abs(upper)) * Number.EPSILON,
-    );
+    max = Math.min(max, -nextNumber(-upper));
   }
   if (schema.format === "int32") {
     min = Math.max(min, -2147483648);

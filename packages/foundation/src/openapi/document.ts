@@ -5,22 +5,32 @@ type Reference = V31.ReferenceObject;
 type Schema = boolean | Record<string, unknown>;
 type Example = V31.ExampleObject & { dataValue?: unknown; serializedValue?: string };
 type Examples = Record<string, Example | Reference>;
-type MediaType = Omit<V31.MediaTypeObject, "schema" | "examples"> & {
+type Encoding = Omit<V31.EncodingObject, "headers"> & {
+  headers?: Record<string, Header | Reference>;
+};
+type MediaType = Omit<V31.MediaTypeObject, "schema" | "examples" | "encoding"> & {
   schema?: Schema;
   itemSchema?: Schema;
   examples?: Examples;
-  itemEncoding?: V31.EncodingObject;
-  prefixEncoding?: readonly V31.EncodingObject[];
+  encoding?: Record<string, Encoding>;
+  itemEncoding?: Encoding;
+  prefixEncoding?: readonly Encoding[];
 };
 type Content = Record<string, MediaType | Reference>;
+type Header = Omit<V31.HeaderObject, "content" | "schema" | "examples"> & {
+  content?: Content;
+  schema?: Schema;
+  examples?: Examples;
+};
 type Parameter = Omit<V31.ParameterObject, "content" | "schema" | "examples"> & {
   content?: Content;
   schema?: Schema;
   examples?: Examples;
 };
 type Body = Omit<V31.RequestBodyObject, "content"> & { content: Content };
-type Response = Omit<V31.ResponseObject, "content" | "description"> & {
+type Response = Omit<V31.ResponseObject, "content" | "description" | "headers"> & {
   content?: Content;
+  headers?: Record<string, Header | Reference>;
   description?: string;
   summary?: string;
 };
@@ -45,12 +55,13 @@ type PathItem = Partial<Record<V31.HttpMethods | "query", Operation>> & {
 };
 type Components = Omit<
   V31.ComponentsObject,
-  "parameters" | "responses" | "requestBodies" | "examples" | "pathItems" | "schemas"
+  "parameters" | "responses" | "requestBodies" | "examples" | "pathItems" | "schemas" | "headers"
 > & {
   parameters?: Record<string, Reference | Parameter>;
   responses?: Record<string, Reference | Response>;
   requestBodies?: Record<string, Reference | Body>;
   examples?: Examples;
+  headers?: Record<string, Header | Reference>;
   pathItems?: Record<string, Reference | PathItem>;
   schemas?: Record<string, Schema>;
   mediaTypes?: Content;

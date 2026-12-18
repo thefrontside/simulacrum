@@ -333,6 +333,56 @@ test("warns for unsupported case-sensitive methods and diagnoses conflicting par
   ).rejects.toThrow(/must declare GET using the fixed operation field/);
 });
 
+test("rejects duplicate querystring declarations while allowing operation overrides", async () => {
+  const parameter = { in: "querystring", name: "all", content: body(integer).content };
+  const document = (path: Record<string, unknown>) => ({
+    openapi: "3.2.0",
+    paths: { "/items": path },
+  });
+  for (const path of [
+    { parameters: [parameter, parameter], get: {} },
+    { get: { parameters: [parameter, parameter] } },
+  ]) {
+    await expect(parseOpenApiSpec(document(path))).rejects.toThrow(
+      /duplicate querystring parameter 'all'/,
+    );
+  }
+  const spec = await parseOpenApiSpec(
+    document({
+      parameters: [parameter],
+      get: { parameters: [{ ...parameter, required: true }] },
+    }),
+  );
+  expect(spec.routes.get("get:/items")?.operation.parameters).toEqual([
+    { ...parameter, required: true },
+  ]);
+});
+
+test("accepts OpenAPI 3.2 header examples in each header position", () => {
+  const document = {
+    openapi: "3.2.1",
+    info,
+    components: {
+      headers: { "X-Token": { examples: { sample: { serializedValue: "token" } } } },
+      responses: {
+        Ok: { headers: { "X-Count": { examples: { sample: { dataValue: 3 } } } } },
+      },
+      requestBodies: {
+        Upload: {
+          content: {
+            "multipart/form-data": {
+              encoding: {
+                file: { headers: { "X-Part": { examples: { sample: { dataValue: true } } } } },
+              },
+            },
+          },
+        },
+      },
+    },
+  } satisfies OpenApi32Document;
+  expect(document.components.headers["X-Token"].examples.sample.serializedValue).toBe("token");
+});
+
 test("keeps referenced path fields and uses the first declaration of a trailing-slash alias", async ({
   onTestFinished,
 }) => {
@@ -426,6 +476,48 @@ test("sends form mocks and uses concrete media types for response ranges", async
   expect(await unsupported.json()).toMatchObject({
     error: expect.stringContaining("No supported concrete mock response type for image/*"),
   });
+});
+
+test("requires streaming bodies and honors the actual content type under media ranges", async ({
+  onTestFinished,
+}) => {
+  const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+  onTestFinished(() => warning.mockRestore());
+  const doc: OpenApi32Document = {
+    openapi: "3.2.1",
+    info,
+    paths: {
+      "/stream": {
+        post: {
+          operationId: "stream",
+          requestBody: { required: true, content: { "application/*": { schema: false } } },
+          responses: { 200: { content: { "application/*": { schema: false } } } },
+        },
+      },
+    },
+  };
+  const simulator = await createFoundationSimulationServer({
+    openapi: [
+      {
+        document: doc,
+        handlers: () => ({
+          stream: (_parsed, _req, res) => res.type("application/x-ndjson").end('{"done":true}\n'),
+        }),
+      },
+    ],
+  })().listen(0);
+  onTestFinished(() => simulator.ensureClose());
+  const url = `http://127.0.0.1:${simulator.port}/stream`;
+  const headers = { "Content-Type": "application/x-ndjson" };
+  const missing = await fetch(url, { method: "POST", headers });
+  expect(missing.status).toBe(400);
+  expect(await missing.json()).toMatchObject({
+    err: [{ message: "Request body is required", path: ["body"] }],
+  });
+  const streamed = await fetch(url, { method: "POST", headers, body: '{"input":1}\n' });
+  expect(streamed.status).toBe(200);
+  expect(await streamed.text()).toBe('{"done":true}\n');
+  expect(warning).toHaveBeenCalledWith(expect.stringContaining("application/x-ndjson"));
 });
 
 test("diagnoses unsupported item schemas while allowing custom streaming responses", async ({

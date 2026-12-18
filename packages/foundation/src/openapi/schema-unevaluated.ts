@@ -1,117 +1,158 @@
-import type { z } from "zod";
+import { z } from "zod";
 
 type Schema = Record<string, any>;
+type Validator = z.ZodType;
 
-export interface EvaluationScope {
-  convert: (schema: unknown) => z.ZodType;
-  resolve: (schema: Schema) => unknown;
-  child: (schema: Schema) => EvaluationScope;
-}
+// Coverage belongs to a single instance location and is only propagated by
+// successful applicators that evaluate that same location.
+export class SchemaEvaluation {
+  private readonly evaluators = new WeakMap<Validator, Validator>();
+  private evaluated: Set<string> | undefined;
 
-export function applyUnevaluatedKeywords(
-  schema: Schema,
-  base: z.ZodType,
-  scope: EvaluationScope,
-): z.ZodType {
-  if (schema.unevaluatedProperties === undefined && schema.unevaluatedItems === undefined)
-    return base;
-  const properties = scope.convert(schema.unevaluatedProperties);
-  const items = scope.convert(schema.unevaluatedItems);
+  get tracking() {
+    return this.evaluated !== undefined;
+  }
 
-  return base.superRefine((value, ctx) => {
-    if (!value || typeof value !== "object") return;
-    const array = Array.isArray(value);
-    const keyword = array ? "unevaluatedItems" : "unevaluatedProperties";
-    if (schema[keyword] === undefined || schema[keyword] === true) return;
-    const evaluated = collectEvaluated(schema, value, scope);
-    for (const [key, item] of Object.entries(value)) {
-      if (evaluated.has(key)) continue;
-      const path = array ? Number(key) : key;
-      if (schema[keyword] === false) {
-        ctx.addIssue({
-          code: "custom",
-          path: [path],
-          message: array
-            ? `Unevaluated item at index ${key} is not allowed`
-            : `Unevaluated property '${key}' is not allowed`,
-        });
-      } else {
-        const result = (array ? items : properties).safeParse(item);
-        if (!result.success) {
-          for (const issue of result.error.issues)
-            ctx.addIssue({ ...issue, path: [path, ...issue.path] });
-        }
-      }
-    }
-  });
-}
+  add(key: string) {
+    this.evaluated?.add(key);
+  }
 
-// Only walk successful branches. All allOf branches and selected dependencies
-// have already passed validation. An anyOf can have several successful branches.
-function collectEvaluated(root: Schema, value: object, rootScope: EvaluationScope) {
-  const evaluated = new Set<string>();
-  const keys = Object.keys(value);
-  const seen = new WeakSet<object>();
+  link(lazy: Validator, resolve: () => Validator) {
+    this.evaluators.set(
+      lazy,
+      z.lazy(() => {
+        const validator = resolve();
+        return this.evaluators.get(validator) ?? validator;
+      }),
+    );
+  }
 
-  function visit(schema: Schema, scope: EvaluationScope) {
-    if (seen.has(schema)) return;
-    seen.add(schema);
-    const child = (nested: unknown) => {
-      if (!nested || typeof nested !== "object") return;
-      visit(nested, scope.child(nested));
-    };
+  parse(schema: Validator, value: unknown) {
+    const annotated = this.tracking ? this.evaluators.get(schema) : undefined;
+    return (annotated ?? schema).safeParse(value);
+  }
 
-    if (Array.isArray(value)) {
-      const legacy = Array.isArray(schema.items);
-      const prefix = legacy ? schema.items : schema.prefixItems;
-      const rest = legacy ? schema.additionalItems : schema.items;
-      const contains = schema.contains === undefined ? undefined : scope.convert(schema.contains);
-      for (const [index, item] of value.entries()) {
-        if (
-          index < (prefix?.length ?? 0) ||
-          rest !== undefined ||
-          (schema !== root && schema.unevaluatedItems !== undefined) ||
-          contains?.safeParse(item).success
-        )
-          evaluated.add(String(index));
-      }
-    } else {
-      const patterns = Object.keys(schema.patternProperties ?? {}).map(
-        (pattern) => new RegExp(pattern),
-      );
-      for (const name of keys) {
-        if (
-          Object.hasOwn(schema.properties ?? {}, name) ||
-          patterns.some((pattern) => pattern.test(name)) ||
-          schema.additionalProperties !== undefined ||
-          (schema !== root && schema.unevaluatedProperties !== undefined)
-        )
-          evaluated.add(name);
-      }
-      for (const [property, nested] of Object.entries(schema.dependentSchemas ?? {})) {
-        if (Object.hasOwn(value, property)) child(nested);
-      }
-    }
-
-    if (schema.$ref || schema.$dynamicRef) child(scope.resolve(schema));
-    for (const nested of schema.allOf ?? []) child(nested);
-    for (const nested of schema.anyOf ?? []) {
-      if (scope.convert(nested).safeParse(value).success) child(nested);
-    }
-    for (const nested of schema.oneOf ?? []) {
-      if (scope.convert(nested).safeParse(value).success) {
-        child(nested);
-        break;
-      }
-    }
-    if (schema.if !== undefined) {
-      if (scope.convert(schema.if).safeParse(value).success) {
-        child(schema.if);
-        child(schema.then);
-      } else child(schema.else);
+  parseWithoutCoverage(schema: Validator, value: unknown) {
+    const previous = this.evaluated;
+    this.evaluated = undefined;
+    try {
+      return schema.safeParse(value);
+    } finally {
+      this.evaluated = previous;
     }
   }
 
-  visit(root, rootScope);
-  return evaluated;
+  wrap(
+    schema: Schema,
+    base: Validator,
+    convert: (schema: unknown) => Validator,
+    defaultValue: unknown,
+  ): Validator {
+    const tracksOwn =
+      schema.unevaluatedProperties !== undefined || schema.unevaluatedItems !== undefined;
+    const patterns = Object.keys(schema.patternProperties ?? {}).map(
+      (pattern) => new RegExp(pattern),
+    );
+    const properties =
+      typeof schema.unevaluatedProperties === "object"
+        ? convert(schema.unevaluatedProperties)
+        : undefined;
+    const items =
+      typeof schema.unevaluatedItems === "object" ? convert(schema.unevaluatedItems) : undefined;
+    if (
+      !tracksOwn &&
+      !schema.$ref &&
+      !schema.$dynamicRef &&
+      !schema.anyOf &&
+      !schema.oneOf &&
+      !schema.allOf &&
+      !schema.dependentSchemas &&
+      schema.if === undefined &&
+      schema.contains === undefined &&
+      !schema.properties &&
+      !schema.patternProperties &&
+      schema.additionalProperties === undefined &&
+      schema.items === undefined &&
+      schema.prefixItems === undefined
+    ) {
+      return defaultValue === undefined ? base : base.prefault(defaultValue);
+    }
+
+    const run = (propagate: boolean) =>
+      z.any().transform((value, ctx) => {
+        const previous = this.evaluated;
+        const coverage = tracksOwn || propagate ? new Set<string>() : undefined;
+        this.evaluated = coverage;
+        try {
+          const result = base.safeParse(value);
+          if (!result.success) {
+            for (const issue of result.error.issues) ctx.addIssue({ ...issue });
+            return z.NEVER;
+          }
+
+          let output = result.data;
+          if (coverage && output && typeof output === "object") {
+            const array = Array.isArray(output);
+            const legacy = Array.isArray(schema.items);
+            const prefix = legacy ? schema.items : schema.prefixItems;
+            const rest = legacy ? schema.additionalItems : schema.items;
+            const rule = array ? schema.unevaluatedItems : schema.unevaluatedProperties;
+            for (const [key, item] of Object.entries(output)) {
+              if (
+                array
+                  ? Number(key) < (prefix?.length ?? 0) || rest !== undefined
+                  : Object.hasOwn(schema.properties ?? {}, key) ||
+                    patterns.some((pattern) => pattern.test(key)) ||
+                    schema.additionalProperties !== undefined
+              ) {
+                coverage.add(key);
+              }
+              if (rule === undefined || coverage.has(key)) continue;
+              coverage.add(key);
+              if (rule === true) continue;
+              const path = array ? Number(key) : key;
+              if (rule === false) {
+                ctx.addIssue({
+                  code: "custom",
+                  path: [path],
+                  message: array
+                    ? `Unevaluated item at index ${key} is not allowed`
+                    : `Unevaluated property '${key}' is not allowed`,
+                });
+                continue;
+              }
+              const validated = (array ? items : properties)?.safeParse(item);
+              if (!validated) continue;
+              if (validated.success && !Object.is(item, validated.data)) {
+                if (output === result.data) {
+                  output = Array.isArray(result.data)
+                    ? [...result.data]
+                    : { ...(result.data as Record<string, unknown>) };
+                }
+                Object.defineProperty(output, key, {
+                  value: validated.data,
+                  enumerable: true,
+                  configurable: true,
+                  writable: true,
+                });
+              } else if (!validated.success) {
+                for (const issue of validated.error.issues)
+                  ctx.addIssue({ ...issue, path: [path, ...issue.path] });
+              }
+            }
+          }
+          if (propagate && coverage && ctx.issues.length === 0)
+            for (const key of coverage) previous?.add(key);
+          return output;
+        } finally {
+          this.evaluated = previous;
+        }
+      });
+
+    const withDefault = (validator: Validator) =>
+      defaultValue === undefined ? validator : validator.prefault(defaultValue);
+    const isolated = withDefault(run(false));
+    this.evaluators.set(isolated, withDefault(run(true)));
+    return isolated;
+  }
 }

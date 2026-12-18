@@ -33,6 +33,7 @@ import {
   isJsonMediaType,
   selectContent,
   normalizeMediaType,
+  streamingFeature,
   warnForStreaming,
   type SelectedContent,
 } from "./response.ts";
@@ -48,6 +49,7 @@ export interface RawRequestData {
   headers: Record<string, unknown>;
   cookies: Record<string, unknown>;
   body: unknown;
+  bodyPresent?: boolean;
   contentType: string | undefined;
 }
 
@@ -123,7 +125,8 @@ export function buildRequestValidators(
       (parameter) =>
         (parameter.style ?? "form") === "form" &&
         parameter.explode !== false &&
-        parameter.schema?.additionalProperties !== undefined,
+        parameter.schema?.additionalProperties !== undefined &&
+        parameter.schema.additionalProperties !== false,
     );
   const freeFormQuery = freeFormParameter?.schema.additionalProperties;
   const extraQuerySchema = openApiSchemaToZod(freeFormQuery ?? false, schemaOptions);
@@ -202,13 +205,7 @@ export function buildRequestValidators(
       }
 
       if (body) {
-        const bodyResult = parseRequestBody(
-          operation,
-          body,
-          input.body,
-          input.contentType,
-          schemaOptions,
-        );
+        const bodyResult = parseRequestBody(operation, body, input, schemaOptions);
         if (!bodyResult.success)
           issues.push(
             ...bodyResult.error.issues.map((issue) => ({
@@ -332,8 +329,7 @@ function requestBodySchema(operation: Operation): {
 function parseRequestBody(
   operation: Operation,
   body: { required: boolean; content: Record<string, any> },
-  value: unknown,
-  contentType: string | undefined,
+  { body: value, bodyPresent, contentType }: RawRequestData,
   options: SchemaOptions,
 ): { success: true; data: unknown } | RequestValidationFailure {
   const selected = selectContent(body.content, contentType);
@@ -354,11 +350,8 @@ function parseRequestBody(
     };
   }
 
-  if (warnForStreaming(operation, selected)) {
-    return { success: true, data: value };
-  }
-  if (value === undefined && !body.required) return { success: true, data: value };
-  if (value === undefined && body.required) {
+  const streaming = streamingFeature(operation, selected, contentType);
+  if (value === undefined && body.required && !(streaming && bodyPresent)) {
     return {
       success: false,
       error: new z.ZodError([
@@ -371,6 +364,12 @@ function parseRequestBody(
       ]),
     };
   }
+
+  if (streaming) {
+    warnForStreaming(operation, selected, contentType);
+    return { success: true, data: value };
+  }
+  if (value === undefined) return { success: true, data: value };
 
   // Express's JSON parser has already decoded JSON request bodies. Parsing a
   // string again here would change valid JSON string bodies into other values.

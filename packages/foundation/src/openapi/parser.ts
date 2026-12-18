@@ -153,12 +153,24 @@ export async function parseOpenApiSpec(
       const pathItemParams = Array.isArray(pathItem.parameters) ? pathItem.parameters : [];
       const opParams = operation.parameters ?? [];
       const parameters = new Map<string, Record<string, any>>();
-      for (const entry of [...pathItemParams, ...opParams]) {
-        const parameter = resolveContent(entry);
-        if (!parameter) continue;
-        const normalized = normalizeParameter(parameter);
-        const name = normalized.in === "header" ? normalized.name?.toLowerCase() : normalized.name;
-        parameters.set(`${normalized.in}:${name}`, normalized);
+      for (const list of [pathItemParams, opParams]) {
+        const querystrings = new Set<string>();
+        for (const entry of list) {
+          const parameter = resolveContent(entry);
+          if (!parameter) continue;
+          const normalized = normalizeParameter(parameter);
+          const name =
+            normalized.in === "header" ? normalized.name?.toLowerCase() : normalized.name;
+          if (version === "3.2" && normalized.in === "querystring") {
+            if (querystrings.has(name)) {
+              throw new Error(
+                `[OpenAPI] ${method.toUpperCase()} ${template}: duplicate querystring parameter '${name}'`,
+              );
+            }
+            querystrings.add(name);
+          }
+          parameters.set(`${normalized.in}:${name}`, normalized);
+        }
       }
 
       const normalizedParameters = [...parameters.values()];
@@ -261,6 +273,73 @@ function documentBaseUri(document: Record<string, any>, version: OpenApiVersion)
   return resolveUri(version === "3.2" ? document.$self : document.$id, fallbackBase);
 }
 
+type OpenApiObjectPosition =
+  | "document"
+  | "components"
+  | "path"
+  | "operation"
+  | "callback"
+  | "parameter"
+  | "body"
+  | "response"
+  | "media"
+  | "encoding";
+
+const openApiChildren: Record<
+  OpenApiObjectPosition,
+  readonly (readonly [string, OpenApiObjectPosition | "schema", true?])[]
+> = {
+  document: [
+    ["paths", "path", true],
+    ["webhooks", "path", true],
+    ["components", "components"],
+  ],
+  components: [
+    ["schemas", "schema", true],
+    ["pathItems", "path", true],
+    ["callbacks", "callback", true],
+    ["parameters", "parameter", true],
+    ["headers", "parameter", true],
+    ["mediaTypes", "media", true],
+    ["requestBodies", "body", true],
+    ["responses", "response", true],
+  ],
+  path: [
+    ...[...fixedMethods, "query"].map((method) => [method, "operation"] as const),
+    ["additionalOperations", "operation", true],
+    ["parameters", "parameter", true],
+  ],
+  operation: [
+    ["parameters", "parameter", true],
+    ["requestBody", "body"],
+    ["responses", "response", true],
+    ["callbacks", "callback", true],
+  ],
+  callback: [],
+  parameter: [
+    ["schema", "schema"],
+    ["content", "media", true],
+  ],
+  body: [["content", "media", true]],
+  response: [
+    ["headers", "parameter", true],
+    ["content", "media", true],
+  ],
+  media: [
+    ["schema", "schema"],
+    ["itemSchema", "schema"],
+    ["encoding", "encoding", true],
+    ["itemEncoding", "encoding"],
+    ["prefixEncoding", "encoding", true],
+  ],
+  encoding: [
+    ["headers", "parameter", true],
+    ["encoding", "encoding", true],
+    ["itemEncoding", "encoding"],
+    ["prefixEncoding", "encoding", true],
+  ],
+};
+
 export function createOpenApiRefResolver(
   document: OpenApiDocument | Record<string, any>,
   rootBase = documentBaseUri(document, documentVersion(document.openapi)) ?? fallbackBase,
@@ -288,9 +367,70 @@ export function createOpenApiRefResolver(
     }
     anchors.set(resourceUri, resourceAnchors);
 
-    for (const child of Object.values(objectValue)) index(child, resourceUri);
+    for (const keyword of [
+      "additionalProperties",
+      "unevaluatedProperties",
+      "propertyNames",
+      "additionalItems",
+      "unevaluatedItems",
+      "contains",
+      "not",
+      "if",
+      "then",
+      "else",
+      "contentSchema",
+    ])
+      index(objectValue[keyword], resourceUri);
+    for (const keyword of ["items", "prefixItems", "allOf", "anyOf", "oneOf"]) {
+      const children = objectValue[keyword];
+      if (Array.isArray(children)) {
+        for (const child of children) index(child, resourceUri);
+      } else index(children, resourceUri);
+    }
+    for (const keyword of [
+      "$defs",
+      "definitions",
+      "properties",
+      "patternProperties",
+      "dependentSchemas",
+      "dependencies",
+    ]) {
+      for (const child of Object.values(objectValue[keyword] ?? {})) {
+        if (!Array.isArray(child)) index(child, resourceUri);
+      }
+    }
   };
-  index(document, rootBase);
+
+  if (
+    "openapi" in document ||
+    "paths" in document ||
+    "components" in document ||
+    "webhooks" in document
+  ) {
+    const seen = new WeakMap<object, Set<OpenApiObjectPosition>>();
+    function visit(value: unknown, position: OpenApiObjectPosition) {
+      if (!value || typeof value !== "object") return;
+      const object = value as Record<string, unknown>;
+      const positions = seen.get(object) ?? new Set<OpenApiObjectPosition>();
+      if (positions.has(position)) return;
+      positions.add(position);
+      seen.set(object, positions);
+      for (const [key, childPosition, collection] of openApiChildren[position]) {
+        const child = object[key];
+        const children = collection ? Object.values(child ?? {}) : [child];
+        for (const entry of children) {
+          if (childPosition === "schema") index(entry, rootBase);
+          else visit(entry, childPosition);
+        }
+      }
+      if (position === "callback") {
+        for (const [key, entry] of Object.entries(object)) {
+          if (!key.startsWith("x-") && key !== "$ref") visit(entry, "path");
+        }
+      }
+    }
+    visit(document, "document");
+  } else index(document, rootBase);
 
   return (ref, baseUri = rootBase) => {
     let target: URL;
@@ -312,6 +452,7 @@ export function createOpenApiRefResolver(
     for (const segment of fragment.slice(1).split("/")) {
       if (!value || typeof value !== "object") return undefined;
       const key = segment.replace(/~1/g, "/").replace(/~0/g, "~");
+      if (!Object.hasOwn(value, key)) return undefined;
       value = (value as Record<string, unknown>)[key];
     }
     return value;
