@@ -25,13 +25,14 @@ export {
 export type { ParsedOpenApiSpec, Operation, RouteInfo } from "./parser.ts";
 
 import { z } from "zod";
-import { openApiSchemaToZod } from "./schema.ts";
-import type { SchemaOptions } from "./schema.ts";
+import { createOpenApiSchemaConverter, type SchemaMode, type SchemaOptions } from "./schema.ts";
 import { parseInSequence } from "./schema-logic.ts";
 import { resolveObjectReference, type Operation } from "./parser.ts";
 import {
   isJsonMediaType,
   selectContent,
+  selectResponse,
+  selectResponseContent,
   normalizeMediaType,
   streamingFeature,
   warnForStreaming,
@@ -75,50 +76,129 @@ export interface RequestValidators {
   safeParse(input: RawRequestData): RequestValidationResult | RequestValidationFailure;
 }
 
-type RequestSchemaOptions = Pick<
+type ValidationOptions = Pick<
   SchemaOptions,
   "strictSchemas" | "formatValidators" | "readOnlyInRequests"
 >;
 
-export function buildRequestValidators(
+function operationSchemaOptions(
   operation: Operation,
-  options: RequestSchemaOptions = {},
-): RequestValidators {
-  const schemaOptions: SchemaOptions = {
+  options: ValidationOptions,
+  mode: SchemaMode,
+): SchemaOptions {
+  return {
     ...options,
-    mode: "request",
+    mode,
+    coerce: false,
     version: operation.version,
     baseUri: operation.baseUri,
-    coerce: true,
     ...(operation.resolveRef ? { resolveRef: operation.resolveRef } : {}),
   };
+}
+
+/**
+ * Created on the first request to an operation. Request parameter validators
+ * are ready immediately. Body and response schemas compile as they are used.
+ */
+export function createOperationValidators(operation: Operation, options: ValidationOptions = {}) {
+  const { safeParse: parseRequest } = buildRequestValidators(operation, options);
+  const compileResponse = createOpenApiSchemaConverter(
+    operationSchemaOptions(operation, options, "response"),
+  );
+
+  return {
+    parseRequest,
+    validateResponse(
+      body: unknown,
+      statusCode: number,
+      contentType?: string,
+    ): { success: true } | { success: false; errors: { message: string }[] } {
+      const selected = selectResponse(operation, statusCode);
+      if (!selected) return { success: true };
+
+      const media = selectResponseContent(selected.response, contentType);
+      if (!media) {
+        if (contentType && selected.response.content) {
+          return {
+            success: false,
+            errors: [{ message: `Unsupported response content type: ${contentType}` }],
+          };
+        }
+        return { success: true };
+      }
+      if (warnForStreaming(operation, media, contentType) || media.entry.schema === undefined) {
+        return { success: true };
+      }
+
+      const schema = compileResponse(media.entry.schema);
+      let decoded = Buffer.isBuffer(body) ? body.toString("utf8") : body;
+      if (typeof decoded === "string" && isJsonMediaType(contentType)) {
+        try {
+          decoded = JSON.parse(decoded);
+        } catch {
+          return { success: false, errors: [{ message: "Invalid JSON response body" }] };
+        }
+      }
+      const result = schema.safeParse(decoded);
+      return result.success ? { success: true } : { success: false, errors: result.error.issues };
+    },
+  };
+}
+
+type CompileRequestSchema = (schema: unknown, mediaType?: string) => ZodTypeAny;
+
+export function buildRequestValidators(
+  operation: Operation,
+  options: ValidationOptions = {},
+): RequestValidators {
+  const schemaOptions = operationSchemaOptions(operation, options, "request");
+  // A wildcard media entry can serve both JSON and form data. Share compiled
+  // schemas within each mode so strict JSON never inherits wire coercion.
+  const compileWire = createOpenApiSchemaConverter({ ...schemaOptions, coerce: true });
+  const compileJson = createOpenApiSchemaConverter(schemaOptions);
+  const compile: CompileRequestSchema = (schema, mediaType) =>
+    (isJsonMediaType(mediaType) ? compileJson : compileWire)(schema ?? true);
   const parameters = operation.parameters ?? [];
-  const parameterSchemas = new Map<any, ZodTypeAny>();
-  const grouped = new Map<OpenApiLocation, any[]>();
+  const grouped = new Map<
+    OpenApiLocation,
+    { definition: Record<string, any>; name: string; validator: ZodTypeAny }[]
+  >();
 
   for (const parameter of parameters) {
     if (!isParameter(parameter)) continue;
     const location = parameterLocation(parameter.in);
     if (!location) continue;
 
-    const list = grouped.get(location) ?? [];
     // Resolve only for wire decoding. Validation keeps the original schema and its siblings.
-    const decoded = {
+    const definition = {
       ...parameter,
       schema: resolveObjectReference(parameter.schema, operation.resolveRef),
     };
-    list.push(decoded);
+    const validator = openParameterSchema(parameter, compile);
+    const list = grouped.get(location) ?? [];
+    list.push({
+      definition,
+      name: parameterName(parameter),
+      validator: parameter.required ? validator : validator.optional(),
+    });
     grouped.set(location, list);
-    parameterSchemas.set(decoded, openParameterSchema(parameter, schemaOptions));
   }
 
+  const parameterGroups = Array.from(grouped, ([location, parameters]) => ({
+    location,
+    parameters,
+    validator: z.looseObject(
+      Object.fromEntries(parameters.map(({ name, validator }) => [name, validator])),
+    ),
+  }));
   const body = requestBodySchema(operation);
   const querystring =
     operation.version === "3.2"
       ? parameters.find((parameter) => parameter.in === "querystring")
       : undefined;
-  const parseQuerystring = querystring && buildQuerystringParser(querystring, schemaOptions);
-  const queryParameters = grouped.get("query") ?? [];
+  const parseQuerystring =
+    querystring && buildQuerystringParser(querystring, compile, operation.resolveRef);
+  const queryParameters = (grouped.get("query") ?? []).map(({ definition }) => definition);
   const freeFormParameter = [...queryParameters]
     .reverse()
     .find(
@@ -129,7 +209,7 @@ export function buildRequestValidators(
         parameter.schema.additionalProperties !== false,
     );
   const freeFormQuery = freeFormParameter?.schema.additionalProperties;
-  const extraQuerySchema = openApiSchemaToZod(freeFormQuery ?? false, schemaOptions);
+  const extraQuerySchema = compile(freeFormQuery ?? false);
 
   return {
     safeParse(input) {
@@ -170,28 +250,21 @@ export function buildRequestValidators(
             });
         }
       }
-      for (const [location, locationParameters] of grouped) {
+      for (const { location, parameters, validator } of parameterGroups) {
         const source = input[location];
         const values = location === "query" ? { ...parsed.query } : { ...source };
 
-        for (const parameter of locationParameters) {
+        for (const { definition, name } of parameters) {
           const value = readParameterValue(
-            parameter,
+            definition,
             source,
-            parameter === freeFormParameter ? extraQuery : undefined,
+            definition === freeFormParameter ? extraQuery : undefined,
           );
-          const name = parameterName(parameter);
           if (value !== undefined) values[name] = value;
           else delete values[name];
         }
 
-        const shape: Record<string, ZodTypeAny> = {};
-        for (const parameter of locationParameters) {
-          const schema = parameterSchemas.get(parameter) ?? z.any();
-          shape[parameterName(parameter)] = parameter.required ? schema : schema.optional();
-        }
-
-        const result = z.object(shape).passthrough().safeParse(values);
+        const result = validator.safeParse(values);
         if (!result.success) {
           issues.push(
             ...result.error.issues.map((issue) => ({
@@ -205,7 +278,7 @@ export function buildRequestValidators(
       }
 
       if (body) {
-        const bodyResult = parseRequestBody(operation, body, input, schemaOptions);
+        const bodyResult = parseRequestBody(operation, body, input, compile);
         if (!bodyResult.success)
           issues.push(
             ...bodyResult.error.issues.map((issue) => ({
@@ -224,11 +297,15 @@ export function buildRequestValidators(
   };
 }
 
-function buildQuerystringParser(parameter: Record<string, any>, options: SchemaOptions) {
+function buildQuerystringParser(
+  parameter: Record<string, any>,
+  compile: CompileRequestSchema,
+  resolveRef: Operation["resolveRef"],
+) {
   const selected = selectContent(parameter.content, undefined)!;
   const mediaType = normalizeMediaType(selected.mediaType)!;
-  const json = mediaType === "application/json" || mediaType.endsWith("+json");
-  const schema = openApiSchemaToZod(selected.entry.schema ?? true, { ...options, coerce: !json });
+  const json = isJsonMediaType(mediaType);
+  const schema = compile(selected.entry.schema, mediaType);
   return (raw: string | undefined) => {
     const fail = (message: string): RequestValidationFailure => ({
       success: false,
@@ -241,7 +318,7 @@ function buildQuerystringParser(parameter: Record<string, any>, options: SchemaO
     let value: unknown;
     try {
       if (mediaType === "application/x-www-form-urlencoded") {
-        value = decodeFormQuery(raw, selected, options.resolveRef);
+        value = decodeFormQuery(raw, selected, resolveRef);
       } else {
         const decoded = decodeURIComponent(raw);
         value = json ? JSON.parse(decoded) : decoded;
@@ -296,11 +373,11 @@ function consumesQueryKey(parameter: any, name: string): boolean {
   );
 }
 
-function openParameterSchema(parameter: any, options: SchemaOptions): ZodTypeAny {
-  if (!parameter.content) return openApiSchemaToZod(parameter.schema ?? true, options);
+function openParameterSchema(parameter: any, compile: CompileRequestSchema): ZodTypeAny {
+  if (!parameter.content) return compile(parameter.schema);
   const selected = selectContent(parameter.content, undefined);
-  const schema = selected?.entry.schema ?? true;
-  if (!isJsonMediaType(selected?.mediaType)) return openApiSchemaToZod(schema, options);
+  const schema = compile(selected?.entry.schema, selected?.mediaType);
+  if (!isJsonMediaType(selected?.mediaType)) return schema;
 
   const decode = z.any().transform((value, ctx) => {
     if (value === undefined) return value;
@@ -314,7 +391,7 @@ function openParameterSchema(parameter: any, options: SchemaOptions): ZodTypeAny
     ctx.addIssue({ code: "custom", input: undefined, message: "Invalid JSON parameter" });
     return z.NEVER;
   });
-  return parseInSequence([decode, openApiSchemaToZod(schema, { ...options, coerce: false })]);
+  return parseInSequence([decode, schema]);
 }
 
 function requestBodySchema(operation: Operation): {
@@ -330,7 +407,7 @@ function parseRequestBody(
   operation: Operation,
   body: { required: boolean; content: Record<string, any> },
   { body: value, bodyPresent, contentType }: RawRequestData,
-  options: SchemaOptions,
+  compile: CompileRequestSchema,
 ): { success: true; data: unknown } | RequestValidationFailure {
   const selected = selectContent(body.content, contentType);
   if (!selected) {
@@ -376,12 +453,9 @@ function parseRequestBody(
   const mediaType = normalizeMediaType(contentType) ?? selected.mediaType;
   const parsedValue =
     mediaType.startsWith("multipart/") && Buffer.isBuffer(value)
-      ? parseMultipart(value, contentType, selected.entry.schema, options.resolveRef)
+      ? parseMultipart(value, contentType, selected.entry.schema, operation.resolveRef)
       : value;
-  const schema = openApiSchemaToZod(selected.entry?.schema ?? true, {
-    ...options,
-    coerce: mediaType !== "application/json" && !mediaType.endsWith("+json"),
-  });
+  const schema = compile(selected.entry.schema, mediaType);
   const result = schema.safeParse(parsedValue);
   return result.success
     ? { success: true, data: result.data }

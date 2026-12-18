@@ -68,6 +68,8 @@ class SchemaConverter {
     this.evaluation.parseWithoutCoverage(schema, value);
   private readonly cache = new WeakMap<object, Map<string, ZodTypeAny>>();
   private readonly schemaIds = new WeakMap<object, number>();
+  private unconstrainedSchema: ZodTypeAny | undefined;
+  private impossibleSchema: ZodTypeAny | undefined;
   private nextSchemaId = 0;
   private dynamicScope: object[] = [];
   private baseUri: string | undefined;
@@ -79,9 +81,10 @@ class SchemaConverter {
     dynamicScope: object[] = this.dynamicScope,
     baseUri: string | undefined = this.baseUri,
   ): ZodTypeAny {
-    if (schema === true || schema === undefined || schema === null) return z.any();
-    if (schema === false) return z.never();
-    if (typeof schema !== "object") return z.any();
+    if (schema === false) return (this.impossibleSchema ??= z.never());
+    if (schema === null || typeof schema !== "object") {
+      return (this.unconstrainedSchema ??= z.any());
+    }
 
     const objectSchema = schema as Record<string, any>;
     const schemaBaseUri = resolveSchemaBaseUri(objectSchema.$id, baseUri);
@@ -442,6 +445,7 @@ class SchemaConverter {
 
   private numberSchema(schema: Record<string, any>, integer: boolean): ZodTypeAny {
     let numberSchema: any = z.number();
+    const format = schema.format;
     const minimum = schema.minimum;
     const maximum = schema.maximum;
     const { lower, upper } = exclusiveBounds(schema, this.options.version);
@@ -451,19 +455,19 @@ class SchemaConverter {
     if (upper !== undefined) numberSchema = numberSchema.lt(upper);
 
     if (schema.multipleOf !== undefined) numberSchema = numberSchema.multipleOf(schema.multipleOf);
-    if (schema.format === "int32") {
+    if (format === "int32") {
       numberSchema = numberSchema.int().min(-2147483648).max(2147483647);
-    } else if (schema.format === "int64") {
+    } else if (format === "int64") {
       numberSchema = numberSchema.min(-(2 ** 63)).lt(2 ** 63);
     }
-    if (integer || schema.format === "int64") {
+    if (integer || format === "int64") {
       numberSchema = numberSchema.refine(Number.isInteger, "Expected an integer");
     }
     if (!this.options.coerce) return numberSchema;
     return z.preprocess((value, ctx) => {
       if (typeof value !== "string" || value.trim() === "") return value;
       const number = Number(value);
-      if (schema.format === "int64" && !Number.isNaN(number)) {
+      if (format === "int64" && !Number.isNaN(number)) {
         const exact = /^[+-]?\d+$/.test(value.trim())
           ? Number.isInteger(number) && BigInt(value) === BigInt(number)
           : false;
@@ -515,12 +519,9 @@ class SchemaConverter {
       shape[name] = propertySchema;
     }
 
-    let objectSchema: any = z.object(shape);
+    // Preserve unknown keys for the additionalProperties and patternProperties checks below.
+    let objectSchema: ZodTypeAny = z.looseObject(shape);
     const additionalProperties = schema.additionalProperties;
-
-    // Preserve unknown keys here; additionalProperties and patternProperties
-    // need to be evaluated together below rather than by Zod's strict mode.
-    objectSchema = objectSchema.passthrough();
 
     if (
       schema.patternProperties ||
@@ -534,7 +535,7 @@ class SchemaConverter {
         additionalProperties && typeof additionalProperties === "object"
           ? this.convert(additionalProperties)
           : undefined;
-      const base = objectSchema as ZodTypeAny;
+      const base = objectSchema;
       objectSchema = z.any().transform((input, ctx) => {
         const parsed = base.safeParse(input);
         if (!parsed.success) {
@@ -584,7 +585,7 @@ class SchemaConverter {
     )
       return objectSchema;
 
-    const base = objectSchema as ZodTypeAny;
+    const base = objectSchema;
     return z.any().transform((input, ctx) => {
       const result = base.safeParse(input);
       if (!result.success) {

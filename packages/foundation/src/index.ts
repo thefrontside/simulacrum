@@ -17,7 +17,7 @@ import {
   parseOpenApiSpec,
   generateOpenApiTypes,
   createMockResponseGenerator,
-  buildRequestValidators,
+  createOperationValidators,
   selectResponse,
   selectResponseContent,
   responseStatusCodes,
@@ -26,8 +26,7 @@ import {
 import type { GenerateOpenApiTypesOptions } from "./openapi/index.ts";
 import { checkTypeOutputPaths } from "./openapi/generate.ts";
 import type { OpenApiUnhandledResponsePreference } from "./openapi/mock.ts";
-import { isJsonMediaType, warnForStreaming } from "./openapi/response.ts";
-import { openApiSchemaToZod } from "./openapi/schema.ts";
+import { isJsonMediaType } from "./openapi/response.ts";
 import type { OpenApiFormatValidators } from "./openapi/schema.ts";
 import type { OpenApiDocument, Operation } from "./openapi/parser.ts";
 import { normalizeOpenApiPath } from "./openapi/parser.ts";
@@ -311,7 +310,10 @@ export function createFoundationSimulationServer<
     const simulationRoutesPage = configuredRoutesPage.replace(/\/+$/, "");
     const initializeOpenApi: (() => Promise<void>)[] = [];
     let catchAllRegistered = false;
-    const openapiDocuments = new Map<string, OpenApiDocument>();
+    const openapiDocuments = new Map<
+      string,
+      { document: OpenApiDocument; generateTypes: OpenApiStartupGenerateTypesOptions | undefined }
+    >();
     const routeDefinitions = new Map<
       string,
       { route: SimulationRoute; openapi: { operation: Operation; specId: string } | undefined }
@@ -517,7 +519,10 @@ export function createFoundationSimulationServer<
         const { document, apiRoot, additionalOptions } = spec;
         const mergedOAS = Array.isArray(document) ? mergeDocumentArray(document) : document;
 
-        openapiDocuments.set(specId, mergedOAS);
+        openapiDocuments.set(specId, {
+          document: mergedOAS,
+          generateTypes: additionalOptions?.generateTypes,
+        });
         const router = express.Router({ caseSensitive: true, strict: true });
         const requestUrls = new WeakMap<ExpressRequest, string>();
         app.use((req, res, next) => {
@@ -561,11 +566,7 @@ export function createFoundationSimulationServer<
                 defaultCode: defaultResponseStatus(operation),
                 responses: responseStatusCodes(operation),
               };
-              let requestValidators: ReturnType<typeof buildRequestValidators> | undefined;
-              const responseSchemas = new Map<
-                string,
-                ReturnType<typeof openApiSchemaToZod> | null
-              >();
+              let validators: ReturnType<typeof createOperationValidators> | undefined;
 
               router.all(url, async (req, res, next) => {
                 if (req.method !== wireMethod) return next("route");
@@ -595,8 +596,8 @@ export function createFoundationSimulationServer<
                     req.headers["transfer-encoding"] !== undefined,
                   contentType: req.headers["content-type"],
                 };
-                requestValidators ??= buildRequestValidators(operation, additionalOptions);
-                const validation = requestValidators.safeParse(rawRequest);
+                validators ??= createOperationValidators(operation, additionalOptions);
+                const validation = validators.parseRequest(rawRequest);
                 if (!validation.success) {
                   return res.status(400).json({ err: validation.error.issues });
                 }
@@ -613,11 +614,9 @@ export function createFoundationSimulationServer<
                 if (handler) {
                   const restoreResponse = wrapOpenApiResponse(res, {
                     operation,
-                    responseSchemas,
+                    validateResponse: validators.validateResponse,
                     method: req.method,
                     verbose,
-                    strictSchemas: additionalOptions?.strictSchemas,
-                    formatValidators: additionalOptions?.formatValidators,
                   });
                   const nextHandler: ExpressNextFunction = (error?: unknown) => {
                     restoreResponse();
@@ -703,7 +702,7 @@ export function createFoundationSimulationServer<
     });
 
     app.get(`${simulationRoutesPage}/specs/:specId`, (req, res) => {
-      const document = openapiDocuments.get(req.params.specId);
+      const document = openapiDocuments.get(req.params.specId)?.document;
       if (!document) return res.status(404).json({ error: "OpenAPI document not found" });
       return res.status(200).json(document);
     });
@@ -802,7 +801,7 @@ export function createFoundationSimulationServer<
         checkTypeOutputPaths(outputPaths);
 
         await Promise.all(
-          documents.map((document, index) =>
+          documents.map(({ document }, index) =>
             generateOpenApiTypes(document, {
               ...options,
               outputPath: outputPaths[index]!,
@@ -811,12 +810,9 @@ export function createFoundationSimulationServer<
         );
       },
       listen: async (...listenArgs: Parameters<typeof genericAppServer.listen> | undefined[]) => {
-        const jobs = (openapi ?? []).flatMap(({ document, additionalOptions }) => {
-          const options = additionalOptions?.generateTypes;
-          if (!options) return [];
-          const mergedDocument = Array.isArray(document) ? mergeDocumentArray(document) : document;
-          return [{ document: mergedDocument, options }];
-        });
+        const jobs = [...openapiDocuments.values()].flatMap(({ document, generateTypes }) =>
+          generateTypes ? [{ document, options: generateTypes }] : [],
+        );
         checkTypeOutputPaths(jobs.map(({ options }) => options.outputPath));
         await Promise.all(
           jobs.map(({ document, options }) =>
@@ -972,68 +968,6 @@ function toJsonSchema(schema: z.ZodType, io: "input" | "output") {
   }
 }
 
-function validateResponse(
-  body: unknown,
-  operation: Operation,
-  statusCode: number,
-  contentType?: string,
-  responseSchemas?: Map<string, ReturnType<typeof openApiSchemaToZod> | null>,
-  strictSchemas?: boolean,
-  formatValidators?: OpenApiFormatValidators,
-): { success: true } | { success: false; errors: any[] } {
-  const selectedResponse = selectResponse(operation, statusCode);
-  if (!selectedResponse) {
-    return { success: true };
-  }
-
-  const mediaType = selectResponseContent(selectedResponse.response, contentType);
-  if (!mediaType) {
-    if (contentType && selectedResponse.response.content) {
-      return {
-        success: false,
-        errors: [{ message: `Unsupported response content type: ${contentType}` }],
-      };
-    }
-    return { success: true };
-  }
-  if (warnForStreaming(operation, mediaType, contentType)) {
-    return { success: true };
-  }
-  if (mediaType.entry.schema === undefined) {
-    return { success: true };
-  }
-
-  const cacheKey = `${selectedResponse.key}:${mediaType.mediaType}`;
-  let responseSchema = responseSchemas?.get(cacheKey);
-  if (responseSchema === undefined) {
-    responseSchema = openApiSchemaToZod(mediaType.entry.schema, {
-      mode: "response",
-      version: operation.version,
-      baseUri: operation.baseUri,
-      ...(strictSchemas ? { strictSchemas: true } : {}),
-      ...(formatValidators ? { formatValidators } : {}),
-      ...(operation.resolveRef ? { resolveRef: operation.resolveRef } : {}),
-    });
-    responseSchemas?.set(cacheKey, responseSchema);
-  }
-
-  if (!responseSchema) return { success: true };
-  const wireBody = Buffer.isBuffer(body) ? body.toString("utf8") : body;
-  let decodedBody = wireBody;
-  if (typeof wireBody === "string" && contentType && isJsonMediaType(contentType)) {
-    try {
-      decodedBody = JSON.parse(wireBody);
-    } catch {
-      return { success: false, errors: [{ message: "Invalid JSON response body" }] };
-    }
-  }
-  const result = responseSchema.safeParse(decodedBody);
-  if (result.success) {
-    return { success: true };
-  }
-  return { success: false, errors: result.error.issues };
-}
-
 function normalizeOpenApiUrl(url: string): string {
   const queryStart = url.indexOf("?");
   const pathname = queryStart < 0 ? url : url.slice(0, queryStart);
@@ -1045,14 +979,12 @@ function wrapOpenApiResponse(
   res: ExpressResponse,
   options: {
     operation: Operation;
-    responseSchemas: Map<string, ReturnType<typeof openApiSchemaToZod> | null>;
+    validateResponse: ReturnType<typeof createOperationValidators>["validateResponse"];
     method: string;
     verbose: boolean | undefined;
-    strictSchemas: boolean | undefined;
-    formatValidators: OpenApiFormatValidators | undefined;
   },
 ): () => void {
-  const { operation, responseSchemas, method, verbose, strictSchemas, formatValidators } = options;
+  const { operation, validateResponse, method, verbose } = options;
   const originalSend = res.send;
   const originalEnd = res.end;
   let restored = false;
@@ -1082,12 +1014,8 @@ function wrapOpenApiResponse(
           : typeof chunk === "function"
             ? undefined
             : chunk,
-        operation,
         res.statusCode,
         res.get("content-type"),
-        responseSchemas,
-        strictSchemas,
-        formatValidators,
       );
       if (!result.success) {
         if (verbose) console.dir({ errors: result.errors, operation }, { depth: 10 });

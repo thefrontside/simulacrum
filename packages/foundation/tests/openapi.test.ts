@@ -1774,6 +1774,67 @@ describe("OpenAPI request and schema support", () => {
     if (result?.success) expect(result.data.params.id).toBe(42);
   });
 
+  test("compiles validators on first use and reuses them for subsequent requests", async ({
+    onTestFinished,
+  }) => {
+    const readFormat = vi.fn((_source: string) => "int32");
+    const integer = (source: string) => ({
+      type: "integer" as const,
+      get format() {
+        return readFormat(source);
+      },
+    });
+    const document: Document = {
+      openapi: "3.1.0",
+      info: { title: "Lazy validators", version: "1" },
+      paths: {
+        "/items/{id}": {
+          post: {
+            operationId: "update",
+            parameters: [{ in: "path", name: "id", required: true, schema: integer("parameter") }],
+            requestBody: { required: true, content: { "*/*": { schema: integer("request") } } },
+            responses: {
+              200: {
+                description: "Saved",
+                content: { "application/json": { schema: integer("response") } },
+              },
+            },
+          },
+        },
+      },
+    };
+    const listening = await createFoundationSimulationServer({
+      openapi: [
+        { document, handlers: () => ({ update: ({ body }) => ({ status: 200, json: body }) }) },
+      ],
+    })().listen(0);
+    onTestFinished(() => listening.ensureClose());
+    expect(readFormat).not.toHaveBeenCalled();
+
+    const url = `http://127.0.0.1:${listening.port}/items/1`;
+    expect((await fetch(url)).status).toBe(404);
+    expect(readFormat).not.toHaveBeenCalled();
+
+    const post = (contentType: string, body: string) =>
+      fetch(url, { method: "POST", headers: { "Content-Type": contentType }, body });
+    const first = await post("text/plain", "3");
+    expect(first.status).toBe(200);
+    expect(await first.json()).toBe(3);
+    for (const source of ["parameter", "request", "response"]) {
+      expect(readFormat).toHaveBeenCalledWith(source);
+    }
+
+    readFormat.mockClear();
+    expect((await post("application/json", '"3"')).status).toBe(400);
+    expect(readFormat.mock.calls.length).toBeGreaterThan(0);
+    expect(new Set(readFormat.mock.calls.flat())).toEqual(new Set(["request"]));
+
+    readFormat.mockClear();
+    expect((await post("application/json", "3")).status).toBe(200);
+    expect((await post("text/plain", "3")).status).toBe(200);
+    expect(readFormat).not.toHaveBeenCalled();
+  });
+
   test("always validates OpenAPI requests and handler responses", async ({ onTestFinished }) => {
     const server = await createFoundationSimulationServer({
       openapi: [
@@ -2702,6 +2763,7 @@ describe("OpenAPI request and schema support", () => {
       await server.generateTypes({ outputPath });
       const generated = await readFile(outputPath, "utf8");
       expect(generated).toContain("export const openapiDocument = {");
+      expect(generated).not.toContain("Hash:");
       expect(generated).toContain("as const;");
       expect(generated).toContain("#/components/schemas/Pet");
       await writeFile(outputPath, generated.split("\n")[0]! + "\n");
@@ -2751,23 +2813,43 @@ describe("OpenAPI request and schema support", () => {
     }
   });
 
-  test("generates configured types before listen", async () => {
+  test("generates configured types from the same merged document served by discovery", async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "simulacrum-openapi-startup-"));
     const outputPath = path.join(directory, "generated.ts");
+    const readPaths = vi.fn(() => ({
+      "/fragment": { get: { responses: { 200: { description: "OK" } } } },
+    }));
+    const fragment = {
+      get paths() {
+        return readPaths();
+      },
+    };
     const simulator = createFoundationSimulationServer({
       openapi: [
         {
-          document: typedOpenApiDocument as any,
+          document: [typedOpenApiDocument as any, fragment],
           handlers: () => ({}),
           additionalOptions: { generateTypes: { outputPath } },
         },
       ],
     })();
 
+    const mergeReads = readPaths.mock.calls.length;
+    expect(mergeReads).toBeGreaterThan(0);
     try {
       const listening = await simulator.listen(0);
-      expect(await readFile(outputPath, "utf8")).toContain("as const;");
-      await listening.ensureClose();
+      try {
+        expect(readPaths).toHaveBeenCalledTimes(mergeReads);
+        const generated = await readFile(outputPath, "utf8");
+        expect(generated).toContain("as const;");
+        expect(generated).toContain('"/fragment"');
+        const spec = await fetch(`http://127.0.0.1:${listening.port}/_simulation/specs/openapi-1`);
+        expect(await spec.json()).toMatchObject({
+          paths: { ...typedOpenApiDocument.paths, ...readPaths.mock.results[0]?.value },
+        });
+      } finally {
+        await listening.ensureClose();
+      }
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
