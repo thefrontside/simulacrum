@@ -10,17 +10,47 @@ import { Socket } from "node:net";
 import { fdir } from "fdir";
 import fs from "node:fs";
 import { once } from "node:events";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import path from "node:path";
 import { defu } from "defu";
-import { OpenAPIBackend } from "openapi-backend";
+import { z } from "zod";
+import {
+  parseOpenApiSpec,
+  generateOpenApiTypes,
+  createMockResponseGenerator,
+  createOperationValidators,
+  selectResponse,
+  selectResponseContent,
+  responseStatusCodes,
+  defaultResponseStatus,
+} from "./openapi/index.ts";
+import type { GenerateOpenApiTypesOptions } from "./openapi/index.ts";
+import { checkTypeOutputPaths } from "./openapi/generate.ts";
+import type { OpenApiUnhandledResponsePreference } from "./openapi/mock.ts";
+import { isJsonMediaType } from "./openapi/response.ts";
+import type { OpenApiFormatValidators } from "./openapi/schema.ts";
+import type { OpenApiDocument, Operation } from "./openapi/parser.ts";
+import { normalizeOpenApiPath } from "./openapi/parser.ts";
+import type { ParsedRequestData, RawRequestData } from "./openapi/index.ts";
 import type {
-  Handler,
-  Request,
-  Document,
-  Context as OpenAPIBackendContext,
-  Options as OpenAPIBackendOptions,
-} from "openapi-backend";
-import * as addFormats from "ajv-formats";
+  OpenApiOperationId,
+  OpenApiRequestFor,
+  OpenApiRequestForPath,
+  OpenApiResponseFor,
+  OpenApiResponseForPath,
+} from "./openapi/static-types.ts";
+export type {
+  OpenApiOperationForPath,
+  OpenApiRequestForPath,
+  OpenApiResponseBodyFor,
+  OpenApiResponseForPath,
+  OpenApiSchemaType,
+} from "./openapi/static-types.ts";
+export type { OpenApiFormatValidator, OpenApiFormatValidators } from "./openapi/schema.ts";
+export type { OpenApiUnhandledResponsePreference } from "./openapi/mock.ts";
+export type { OpenApi32Document, OpenApiVersion } from "./openapi/document.ts";
+export type { ParsedRequestData } from "./openapi/index.ts";
+import { isExpressMethod } from "./methods.ts";
 import { createSimulationStore } from "./store/index.ts";
 import type {
   SimulationStore,
@@ -42,24 +72,109 @@ import type {
 import type { RecursivePartial } from "./store/types.ts";
 import { apiProxy } from "./middleware/proxy.ts";
 import { delayMiddleware } from "./middleware/delay.ts";
-import { generateRoutesHTML } from "./routeTemplate.ts";
+import { generateRoutesHTML, routeDetailUrl } from "./routeTemplate.ts";
 import { createAppServer } from "./server.ts";
 import { createDiagnosticEvents } from "./diagnostic-events.ts";
-import { sleep, type AnyState, type IdProp } from "starfx";
+import { sleep, type IdProp } from "starfx";
 export { foundationCLI, foundationCLIOptions, runFoundationCLI } from "./cli.ts";
 
 function isSimulationPath(pathname: string | undefined) {
   return /^\/_simulation(?:\/|$)/i.test(pathname ?? "");
 }
 
-// for use in the OpenAPI handler functions
-type SimulationHandlerFunctions = (
-  context: OpenAPIBackendContext,
+export type OpenApiHandlerResponse<Body = unknown, Status extends number = number> = {
+  status: Status;
+  json: Body;
+};
+
+export type OpenApiHandlerReturn<Body = unknown, Status extends number = number> =
+  | void
+  | OpenApiHandlerResponse<Body, Status>
+  | ExpressResponse
+  | Promise<void | OpenApiHandlerResponse<Body, Status> | ExpressResponse>;
+
+export interface RouteContractResponse {
+  description?: string;
+  contentType?: string;
+  schema?: z.ZodType;
+  example?: unknown;
+}
+
+/** Descriptive I/O schemas for a non-OpenAPI route, keyed by `method:/route`. */
+export interface RouteContract {
+  request?: Partial<Record<"params" | "query" | "headers" | "cookies" | "body", z.ZodType>>;
+  responses?: Record<string, RouteContractResponse>;
+}
+
+type RouteDefinition = {
+  route: SimulationRoute;
+  openapi?: { operation: Operation; specId: string } | undefined;
+};
+
+export type OpenApiHandler<
+  Body = unknown,
+  Status extends number = number,
+  RequestData = ParsedRequestData,
+> = (
+  parsed: RequestData,
   request: ExpressRequest,
   response: ExpressResponse,
   next: ExpressNextFunction,
   routeMetadata: SimulationRoute,
-) => void;
+) => OpenApiHandlerReturn<Body, Status>;
+
+export type OpenApiHandlerFor<Document, OperationId extends PropertyKey> = (
+  parsed: OpenApiRequestFor<Document, OperationId>,
+  request: ExpressRequest,
+  response: ExpressResponse,
+  next: ExpressNextFunction,
+  routeMetadata: SimulationRoute,
+) => OpenApiHandlerReturnFor<Document, OperationId>;
+
+export type OpenApiHandlerForPath<
+  Document,
+  Path extends keyof DocumentPaths<Document>,
+  Method extends PropertyKey,
+> = (
+  parsed: OpenApiRequestForPath<Document, Path, Method>,
+  request: ExpressRequest,
+  response: ExpressResponse,
+  next: ExpressNextFunction,
+  routeMetadata: SimulationRoute,
+) => OpenApiHandlerReturnForPath<Document, Path, Method>;
+
+export type OpenApiHandlerReturnForPath<
+  Document,
+  Path extends keyof DocumentPaths<Document>,
+  Method extends PropertyKey,
+> =
+  | void
+  | ExpressResponse
+  | OpenApiResponseForPath<Document, Path, Method>
+  | Promise<void | ExpressResponse | OpenApiResponseForPath<Document, Path, Method>>;
+
+export type OpenApiHandlersFor<Document> = Partial<{
+  [OperationId in OpenApiOperationId<Document>]: OpenApiHandlerFor<Document, OperationId>;
+}>;
+
+type DocumentPaths<Document> = Document extends { paths: infer Paths extends object } ? Paths : {};
+
+export type OpenApiHandlerReturnFor<Document, OperationId extends PropertyKey> =
+  | void
+  | ExpressResponse
+  | OpenApiResponseFor<Document, OperationId>
+  | Promise<void | ExpressResponse | OpenApiResponseFor<Document, OperationId>>;
+
+// Keep the public handler map compatible with operation-specific request types.
+type SimulationHandlerFunctions = {
+  bivarianceHack(
+    parsed: ParsedRequestData,
+    request: ExpressRequest,
+    response: ExpressResponse,
+    next: ExpressNextFunction,
+    routeMetadata: SimulationRoute,
+  ): OpenApiHandlerReturn;
+}["bivarianceHack"];
 export type SimulationHandlers = Record<string, SimulationHandlerFunctions>;
 
 export type {
@@ -75,7 +190,7 @@ export type {
   ExtendSimulationTaskInput,
   ExtendSimulationTasks,
   SimulationStore,
-  Document,
+  OpenApiDocument as Document,
 };
 
 export const convertObjToProp = <T extends { [k: string]: any }>(
@@ -92,7 +207,7 @@ export const convertObjToProp = <T extends { [k: string]: any }>(
 
 export type { AnyState, TableOutput, IdProp } from "starfx";
 
-export type PartialDocument = RecursivePartial<Document>;
+export type PartialDocument = RecursivePartial<OpenApiDocument>;
 
 // the return type after a server is listening, useful for
 // referring to the running server while testing
@@ -109,6 +224,22 @@ export type FoundationSimulator<ExtendedSimulationStore> = {
   ): Promise<FoundationSimulatorListening<ExtendedSimulationStore>>;
 };
 
+export type FoundationSimulatorWithTypeGeneration<ExtendedSimulationStore> =
+  FoundationSimulator<ExtendedSimulationStore> & {
+    generateTypes(options: GenerateTypesOptions): Promise<void>;
+  };
+
+export type GenerateTypesOptions = Omit<GenerateOpenApiTypesOptions, "outputPath"> & {
+  outputPath: string | readonly string[];
+};
+
+export type OpenApiStartupGenerateTypesOptions = Pick<
+  GenerateOpenApiTypesOptions,
+  "outputPath" | "exportName"
+>;
+
+const defaultSimulationPage = "/_simulation";
+
 export function createFoundationSimulationServer<
   ExtendedSimulationSchema,
   ExtendedSimulationActions,
@@ -118,10 +249,17 @@ export function createFoundationSimulationServer<
   port = 9000,
   protocol = "http",
   simulationContextPage = "/",
+  simulationInfoPage = simulationContextPage === "/"
+    ? `${defaultSimulationPage}/info`
+    : `${simulationContextPage.replace(/\/$/, "")}/info`,
+  simulationRoutesPage: configuredRoutesPage = simulationContextPage === "/"
+    ? defaultSimulationPage
+    : simulationContextPage,
   verbose,
   proxyAndSave,
   delayResponses,
   serveJsonFiles,
+  routeContracts,
   openapi,
   extendStore,
   extendRouter,
@@ -129,12 +267,15 @@ export function createFoundationSimulationServer<
   port?: number;
   protocol?: "http" | "https";
   simulationContextPage?: string;
+  simulationInfoPage?: string;
+  simulationRoutesPage?: string;
   verbose?: boolean;
   proxyAndSave?: string;
   delayResponses?: number | { minimum: number; maximum: number };
   serveJsonFiles?: string;
+  routeContracts?: Record<string, RouteContract>;
   openapi?: {
-    document: Document | (Document | RecursivePartial<Document>)[];
+    document: OpenApiDocument | (OpenApiDocument | PartialDocument)[];
     handlers: (
       simulationStore: SimulationStore<
         ExtendedSimulationSchema,
@@ -142,12 +283,14 @@ export function createFoundationSimulationServer<
         ExtendedSimulationSelectors,
         ExtendedSimulationTasks
       >,
-    ) => Record<string, Handler | Record<string, Handler>>;
+    ) => HandlerEntries<SimulationHandlerFunctions>;
     apiRoot?: string;
     additionalOptions?: {
-      validate?: boolean;
-      quick?: boolean;
-      ajvOpts?: OpenAPIBackendOptions["ajvOpts"];
+      responseForUnhandledRoutes?: OpenApiUnhandledResponsePreference;
+      strictSchemas?: boolean;
+      formatValidators?: OpenApiFormatValidators;
+      readOnlyInRequests?: "ignore" | "reject";
+      generateTypes?: OpenApiStartupGenerateTypesOptions;
     };
   }[];
   extendStore?: ExtendStoreConfig<
@@ -168,35 +311,172 @@ export function createFoundationSimulationServer<
 }) {
   return () => {
     let app = express().disable("x-powered-by");
+    const dashboardPage =
+      simulationContextPage === "/" ? defaultSimulationPage : simulationContextPage;
+    const simulationRoutesPage = configuredRoutesPage.replace(/\/+$/, "");
+    const initializeOpenApi: (() => Promise<void>)[] = [];
+    let catchAllRegistered = false;
+    const openapiDocuments = new Map<
+      string,
+      { document: OpenApiDocument; generateTypes: OpenApiStartupGenerateTypesOptions | undefined }
+    >();
+    const routeDefinitions = new Map<string, [RouteDefinition, ...RouteDefinition[]]>();
+    const matchedOpenApiRoutes = new WeakMap<ExpressRequest, string>();
+    function recordRoute(route: SimulationRoute, openapi?: RouteDefinition["openapi"]) {
+      const id = normalizeRouteId(`${route.method}:${route.url}`);
+      const registrations = routeDefinitions.get(id);
+      const definition = { route, openapi };
+      if (registrations) registrations.push(definition);
+      else routeDefinitions.set(id, [definition]);
+    }
+    const routeContractEntries = new Map(
+      Object.entries(routeContracts ?? {}).map(([key, contract]) => [
+        normalizeRouteId(key),
+        contract,
+      ]),
+    );
+
+    app.use((_req, res, next) => {
+      res.append("Link", `<${simulationInfoPage}>; rel="describedby"; type="application/json"`);
+      next();
+    });
+
+    function detailRouteId(pathname: string) {
+      if (!pathname.toLowerCase().startsWith(`${simulationRoutesPage.toLowerCase()}/`)) return;
+      const suffix = pathname.slice(simulationRoutesPage.length + 1);
+      const separator = suffix.indexOf("/");
+      if (separator < 1) return;
+      try {
+        const method = decodeURIComponent(suffix.slice(0, separator)).toLowerCase();
+        return normalizeRouteId(`${method}:${decodeURIComponent(suffix.slice(separator))}`);
+      } catch {
+        return undefined;
+      }
+    }
+
+    function isDiscoveryRequest(req: express.Request) {
+      const pathname = req.path.replace(/\/$/, "");
+      if (
+        ["GET", "HEAD", "POST"].includes(req.method) &&
+        pathname.toLowerCase() === dashboardPage.replace(/\/$/, "").toLowerCase()
+      )
+        return true;
+      if (req.method !== "GET" && req.method !== "HEAD") return false;
+      if (pathname.toLowerCase() === simulationInfoPage.replace(/\/$/, "").toLowerCase())
+        return true;
+      const routeId = detailRouteId(req.path);
+      if (routeId && routeDefinitions.has(routeId)) return true;
+      const specPrefix = `${simulationRoutesPage}/specs/`;
+      if (!pathname.toLowerCase().startsWith(specPrefix.toLowerCase())) return false;
+      try {
+        return openapiDocuments.has(decodeURIComponent(pathname.slice(specPrefix.length)));
+      } catch {
+        return false;
+      }
+    }
 
     const proxy = proxyAndSave ? apiProxy(proxyAndSave) : undefined;
     if (proxy) {
       app.use((req, res, next) => {
-        if (isSimulationPath(req.path)) return next();
+        if (isSimulationPath(req.path) || isDiscoveryRequest(req)) return next();
         return proxy(req, res, next);
       });
     }
 
-    app.use(cors());
-    app.use(express.json());
+    app.use(
+      cors((req, callback) => {
+        const isPreflight =
+          req.method === "OPTIONS" &&
+          typeof req.headers["access-control-request-method"] === "string";
+        callback(null, {
+          exposedHeaders: ["Link"],
+          preflightContinue: !isPreflight,
+        });
+      }),
+    );
+    app.use(express.json({ type: ["application/json", "application/*+json"], strict: false }));
     app.use(express.urlencoded({ extended: false }));
+    app.use(express.text({ type: ["text/*", "application/xml", "application/*+xml"] }));
+    app.use(
+      express.raw({
+        type: [
+          "multipart/form-data",
+          "application/octet-stream",
+          "application/pdf",
+          "image/*",
+          "audio/*",
+          "video/*",
+        ],
+      }),
+    );
 
     let simulationStore = createSimulationStore(extendStore);
-    const simulationRoutes = [] as ((s: AnyState) => void)[];
     app.use(delayMiddleware(delayResponses));
 
-    app.use((req, _res, next) => {
-      // add each response to the internal log
+    app.use((req, res, next) => {
       simulationStore.store.dispatch(
         simulationStore.actions.simulationLog({
           method: req.method,
           url: req.url,
           query: req.query,
           body: req.body,
+          countRoute: false,
         }),
       );
+      const requestPath = req.path;
+      res.once("finish", () => {
+        const matched = req.route?.path;
+        const id =
+          matchedOpenApiRoutes.get(req) ??
+          normalizeRouteId(`${req.method}:${typeof matched === "string" ? matched : requestPath}`);
+        if (!routeDefinitions.has(id)) return;
+        const routes = simulationStore.schema.simulationRoutes;
+        simulationStore.store.dispatch(
+          simulationStore.actions.batchUpdater([
+            (state) => {
+              const route = routes.selectById(state, { id });
+              if (route.url !== "") routes.merge({ [id]: { calls: route.calls + 1 } })(state);
+            },
+          ]),
+        );
+      });
       next();
     });
+
+    const sendDashboard: express.RequestHandler = (_req, res) => {
+      const routes = simulationStore.schema.simulationRoutes.selectTableAsList(
+        simulationStore.store.getState(),
+      );
+      const logs = simulationStore.schema.simulationLogs.selectTableAsList(
+        simulationStore.store.getState(),
+      );
+      if (routes.length === 0) return res.sendStatus(404);
+      return res
+        .status(200)
+        .send(generateRoutesHTML(routes, logs, simulationInfoPage, simulationRoutesPage));
+    };
+    const updateDashboard: express.RequestHandler = (req, res) => {
+      const entries: Record<string, Partial<SimulationRoute>> = Object.create(null);
+      for (const [key, value] of Object.entries(req.body ?? {})) {
+        const definition = routeDefinitions.get(key)?.[0];
+        const status = typeof value === "number" || typeof value === "string" ? String(value) : "";
+        if (!definition || !/^[2-5]\d{2}$/.test(status)) continue;
+        const defaultCode = Number(status);
+        if (
+          definition.route.behavior === "oas-generated" &&
+          definition.openapi &&
+          !selectResponse(definition.openapi.operation, defaultCode)
+        )
+          continue;
+        entries[key] = { defaultCode };
+      }
+      simulationStore.store.dispatch(
+        simulationStore.actions.batchUpdater([
+          simulationStore.schema.simulationRoutes.patch(entries),
+        ]),
+      );
+      res.redirect(dashboardPage);
+    };
 
     if (extendRouter) {
       extendRouter(app, simulationStore);
@@ -206,20 +486,24 @@ export function createFoundationSimulationServer<
           .map((stack) => stack.route)
           .filter((route): route is NonNullable<typeof route> => Boolean(route));
 
-        for (let layer of layers) {
-          for (let stack of layer.stack) {
-            simulationRoutes.push(
-              simulationStore.schema.simulationRoutes.add({
-                [`${stack.method}:${layer.path}`]: {
-                  type: "JSON",
-                  url: layer.path,
-                  method: stack.method as SimulationRoute["method"],
-                  calls: 0,
-                  defaultCode: 200,
-                  responses: [200],
-                },
-              }),
-            );
+        for (const layer of layers) {
+          // A handler and its middleware can share one Express route layer.
+          const methods = new Set(layer.stack.map((stack) => stack.method).filter(isExpressMethod));
+          for (const url of new Set([layer.path].flat().map(String))) {
+            for (const method of methods) {
+              const routeId = normalizeRouteId(`${method}:${url}`);
+              const contract = routeContractEntries.get(routeId);
+              const responseStatuses = contract ? routeContractStatusCodes(contract) : [200];
+              recordRoute({
+                type: "JSON",
+                behavior: "handler-backed",
+                url,
+                method,
+                calls: 0,
+                defaultCode: defaultStatusFromCodes(responseStatuses),
+                responses: responseStatuses,
+              });
+            }
           }
         }
       }
@@ -242,158 +526,175 @@ export function createFoundationSimulationServer<
             fs.createReadStream(filename).pipe(res);
           });
 
-          simulationRoutes.push(
-            simulationStore.schema.simulationRoutes.add({
-              [`get:${route}`]: {
-                type: "JSON",
-                url: route,
-                method: "get",
-                calls: 0,
-                defaultCode: 200,
-                responses: [200],
-              },
-            }),
-          );
+          recordRoute({
+            type: "JSON",
+            behavior: "static-json",
+            url: route,
+            method: "get",
+            calls: 0,
+            defaultCode: 200,
+            responses: [200],
+          });
         }
       }
     }
 
     if (openapi) {
-      for (let spec of openapi) {
-        let { document, handlers, apiRoot, additionalOptions } = spec;
-        let mergedOAS = Array.isArray(document) ? mergeDocumentArray(document) : document;
+      const mockResponseForOperation = createMockResponseGenerator();
+      for (const [specIndex, spec] of openapi.entries()) {
+        const specId = `openapi-${specIndex + 1}`;
+        const { document, apiRoot, additionalOptions } = spec;
+        const mergedOAS = Array.isArray(document) ? mergeDocumentArray(document) : document;
 
-        let api = new OpenAPIBackend({
-          definition: mergedOAS,
-          apiRoot: apiRoot ?? "/",
-          quick: additionalOptions?.quick ?? false,
-          validate: additionalOptions?.validate ?? true,
-          ajvOpts: { ...additionalOptions?.ajvOpts },
-          customizeAjv: (ajv) => {
-            // support both ESM default export and CommonJS namespace shapes
-            const _addFormats = (addFormats as any)?.default ?? addFormats;
-            if (typeof _addFormats === "function") {
-              _addFormats(ajv);
-            }
-            return ajv;
-          },
+        openapiDocuments.set(specId, {
+          document: mergedOAS,
+          generateTypes: additionalOptions?.generateTypes,
         });
-
-        // register your framework specific request handlers here
-        let handlerObjectRegistration = (
-          handlerEntries: Record<string, Handler | Record<string, Handler>>,
-          prefix?: string,
-        ) => {
-          for (let [key, handler] of Object.entries(handlerEntries)) {
-            if (typeof handler === "object") {
-              handlerObjectRegistration(handler, key);
-            } else {
-              api.register(`${prefix ? `${prefix}/` : ""}${key}`, handler);
-            }
-          }
-        };
-        handlerObjectRegistration(handlers(simulationStore));
-
-        api.register({
-          validationFail: (c, _req, res) => res.status(400).json({ err: c.validation.errors }),
-          // if route not in API, continue to next API or `app.all('*')` fallback
-          notFound: (_c, _req, _res, next) => next(),
-          notImplemented: (c, _req, res) => {
-            let { status, mock } = c.api.mockResponseForOperation(
-              // the route validates this exists and throws if it does not
-              // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
-              c.operation.operationId!,
-            );
-            return res.status(status).json(mock);
-          },
-          postResponseHandler: (
-            c: OpenAPIBackendContext,
-            _req: ExpressRequest,
-            res: ExpressResponse,
-          ) => {
-            if (c?.response?.json) {
-              const valid = c.api.validateResponse(c.response.json, c.operation, c.response.status);
-              if (valid.errors) {
-                if (verbose)
-                  console.dir({ errors: valid.errors, operation: c.operation }, { depth: 10 });
-
-                if (!res.headersSent)
-                  res.status(502).json({
-                    status: 502,
-                    err: valid.errors,
-                    response: c.response,
-                    operation: c.operation,
-                  });
-              } else {
-                if (!res.headersSent) res.status(c.response.status).json(c.response.json);
-              }
-            }
-          },
-        });
-
-        // initialize the backend
-        api.init().then((init) => {
-          const router = init.router;
-          const operations = router.getOperations();
-          const oasSimulationRoutes = operations.reduce(
-            (routes, operation) => {
-              const url = `${router.apiRoot === "/" ? "" : router.apiRoot}${operation.path}`;
-              routes[`${operation.method}:${url}`] = {
-                type: "OpenAPI",
-                url,
-                method: operation.method as SimulationRoute["method"],
-                calls: 0,
-                defaultCode: 200,
-                responses: Object.keys(operation.responses ?? {}).map((key) => parseInt(key)),
-              };
-              return routes;
-            },
-            {} as Record<string, SimulationRoute>,
-          );
-          simulationRoutes.push(simulationStore.schema.simulationRoutes.add(oasSimulationRoutes));
-          return init;
-        });
+        const router = express.Router({ caseSensitive: true, strict: true });
+        const requestUrls = new WeakMap<ExpressRequest, string>();
         app.use((req, res, next) => {
-          const routeId = `${req.method.toLowerCase()}:${req.path}`;
-          const routeMetadata = simulationStore.schema.simulationRoutes.selectById(
-            simulationStore.store.getState(),
-            {
-              id: routeId,
-            },
-          );
-          return api.handleRequest(req as Request, req, res, next, routeMetadata);
+          const url = req.url;
+          requestUrls.set(req, url);
+          req.url = normalizeOpenApiUrl(url);
+          router(req, res, (error) => {
+            req.url = url;
+            next(error);
+          });
         });
+
+        const flatHandlers = flattenHandlerObject(spec.handlers(simulationStore));
+
+        initializeOpenApi.push(() =>
+          parseOpenApiSpec(mergedOAS, apiRoot ?? "/").then((parsedSpec) => {
+            const orderedRoutes = [...parsedSpec.routes.values()].sort((left, right) => {
+              const isTemplate = (template: string) => /\{[^{}]+\}/.test(template);
+              const literalLength = (template: string) =>
+                template.replace(/\{[^{}]+\}/g, "").length;
+              return (
+                Number(isTemplate(left.template)) - Number(isTemplate(right.template)) ||
+                literalLength(right.template) - literalLength(left.template)
+              );
+            });
+            for (const routeInfo of orderedRoutes) {
+              const { operation, method, expressPath: url } = routeInfo;
+              const routeId = normalizeRouteId(`${method}:${url}`);
+              const wireMethod = method.toUpperCase();
+              const handler = operation.operationId
+                ? flatHandlers[operation.operationId]
+                : undefined;
+              const definition: SimulationRoute = {
+                type: "OpenAPI",
+                behavior: handler ? "handler-backed" : "oas-generated",
+                ...(operation.operationId ? { operationId: operation.operationId } : {}),
+                validation: true,
+                url,
+                method,
+                calls: 0,
+                defaultCode: defaultResponseStatus(operation),
+                responses: responseStatusCodes(operation),
+              };
+              let validators: ReturnType<typeof createOperationValidators> | undefined;
+
+              router.all(url, async (req, res, next) => {
+                if (req.method !== wireMethod) return next("route");
+                matchedOpenApiRoutes.set(req, routeId);
+
+                const matchedUrl = req.url;
+                const requestUrl = requestUrls.get(req) ?? matchedUrl;
+                req.url = requestUrl;
+                const nextRoute: ExpressNextFunction = (error?: unknown) => {
+                  req.url = matchedUrl;
+                  next(error);
+                };
+                const queryStart = requestUrl.indexOf("?");
+                const rawRequest: RawRequestData = {
+                  params: Object.fromEntries(
+                    Object.entries(req.params).map(([name, value]) => [
+                      routeInfo.pathParameterAliases[name] ?? name,
+                      value,
+                    ]),
+                  ),
+                  query: req.query as Record<string, unknown>,
+                  rawQuery: queryStart === -1 ? "" : requestUrl.slice(queryStart + 1),
+                  headers: normalizeHeaders(req.headers),
+                  cookies: parseCookies(req.headers.cookie),
+                  body: req.body,
+                  bodyPresent:
+                    Number(req.headers["content-length"]) > 0 ||
+                    req.headers["transfer-encoding"] !== undefined,
+                  contentType: req.headers["content-type"],
+                };
+                validators ??= createOperationValidators(operation, additionalOptions);
+                const validation = validators.parseRequest(rawRequest);
+                if (!validation.success) {
+                  return res.status(400).json({ err: validation.error.issues });
+                }
+                const parsed = validation.data;
+
+                const routeMetadata =
+                  routeDefinitions.get(routeId)?.[0].openapi?.operation === operation
+                    ? simulationStore.schema.simulationRoutes.selectById(
+                        simulationStore.store.getState(),
+                        { id: routeId },
+                      )
+                    : definition;
+
+                if (handler) {
+                  const restoreResponse = wrapOpenApiResponse(res, {
+                    operation,
+                    validateResponse: validators.validateResponse,
+                    method: req.method,
+                    verbose,
+                  });
+                  const nextHandler: ExpressNextFunction = (error?: unknown) => {
+                    restoreResponse();
+                    nextRoute(error);
+                  };
+
+                  try {
+                    const result = await handler(parsed, req, res, nextHandler, routeMetadata);
+                    if (isJsonHandlerResult(result))
+                      return res.status(result.status).json(result.json);
+                  } catch (error) {
+                    nextHandler(error);
+                  }
+                } else {
+                  const statusCode =
+                    routeMetadata.url === "" ? definition.defaultCode : routeMetadata.defaultCode;
+                  let responseMock: ReturnType<typeof mockResponseForOperation>;
+                  try {
+                    responseMock = mockResponseForOperation(
+                      operation,
+                      parsedSpec.document,
+                      statusCode,
+                      additionalOptions,
+                      parsed.params,
+                    );
+                  } catch (error) {
+                    return res.status(500).json({
+                      error: error instanceof Error ? error.message : String(error),
+                    });
+                  }
+                  const { status, mock, contentType } = responseMock;
+                  const response = res.status(status);
+                  if (contentType) response.set("Content-Type", contentType);
+                  if (responseMock.serialized !== undefined)
+                    return response.send(responseMock.serialized);
+                  if (!contentType || isJsonMediaType(contentType)) return response.json(mock);
+                  return response.send(mock);
+                }
+              });
+              recordRoute(definition, { operation, specId });
+            }
+          }),
+        );
       }
     }
 
-    // return simulation helper page
-    app.get(simulationContextPage, (_req, res) => {
-      let routes = simulationStore.schema.simulationRoutes.selectTableAsList(
-        simulationStore.store.getState(),
-      );
-      let logs = simulationStore.schema.simulationLogs.selectTableAsList(
-        simulationStore.store.getState(),
-      );
-      if (routes.length === 0) {
-        res.sendStatus(404);
-      } else {
-        res.status(200).send(generateRoutesHTML(routes, logs));
-      }
+    app.use((req, res, next) => {
+      if (req.method === "OPTIONS") return res.status(204).set("Content-Length", "0").end();
+      return next();
     });
-    app.post("/_simulation", (req, res) => {
-      const formValue = req.body;
-      const entries = {} as Record<string, Partial<SimulationRoute>>;
-      for (let [key, value] of Object.entries(formValue)) {
-        entries[key] = { defaultCode: parseInt(value as string) };
-      }
-      simulationStore.store.dispatch(
-        simulationStore.actions.batchUpdater([
-          simulationStore.schema.simulationRoutes.patch(entries),
-        ]),
-      );
-      res.redirect(simulationContextPage);
-    });
-
     function simulationDiagnostics() {
       return {
         type: "snapshot",
@@ -405,20 +706,107 @@ export function createFoundationSimulationServer<
       res.status(200).json(simulationDiagnostics());
     });
 
-    // if no extendRouter routes or openapi routes handle this, return 404
-    app.all("/{*splat}", (_req, res) => res.status(404).json({ error: "not found" }));
-
-    // wait to start passing route records to give the store a moment to register
-    //  which is technically race-y but in practice should be fine
-    //  as we don't have a way to wait currently
-    simulationStore.store
-      .run(function* () {
-        // forces some async work to allow children scopes to start, e.g. the thunks
-        yield* sleep(0);
-      })
-      .then(() => {
-        simulationStore.store.dispatch(simulationStore.actions.batchUpdater(simulationRoutes));
+    app.get(simulationInfoPage, (_req, res) => {
+      const routes = simulationStore.schema.simulationRoutes.selectTableAsList(
+        simulationStore.store.getState(),
+      );
+      res.status(200).json({
+        version: 1,
+        dashboard: dashboardPage,
+        routes: routes
+          .filter((route) => route.url !== "")
+          .map((route) => {
+            const id = normalizeRouteId(`${route.method}:${route.url}`);
+            const registrations = routeDefinitions.get(id);
+            return {
+              ...summarizeRoute(route),
+              detailUrl: routeDetailUrl(simulationRoutesPage, route.method, route.url),
+              calls: route.calls,
+              ...(registrations && registrations.length > 1
+                ? { fallbackCount: registrations.length - 1 }
+                : {}),
+            };
+          }),
       });
+    });
+
+    app.get(`${simulationRoutesPage}/specs/:specId`, (req, res) => {
+      const document = openapiDocuments.get(req.params.specId)?.document;
+      if (!document) return res.status(404).json({ error: "OpenAPI document not found" });
+      return res.status(200).json(document);
+    });
+
+    function describeRoute(
+      route: SimulationRoute,
+      openapiOperation: RouteDefinition["openapi"],
+      routeContract: RouteContract | undefined,
+    ) {
+      const contract = openapiOperation
+        ? {
+            source: "openapi",
+            validation: route.validation,
+            operationId: openapiOperation.operation.operationId,
+            operation: openapiOperation.operation,
+            request: {
+              parameters: openapiOperation.operation.parameters ?? [],
+              body: openapiOperation.operation.requestBody,
+            },
+            responses: openapiOperation.operation.responses,
+            documentUrl: `${simulationRoutesPage}/specs/${openapiOperation.specId}`,
+          }
+        : routeContract
+          ? serializeRouteContract(routeContract)
+          : null;
+
+      return { ...summarizeRoute(route), contract };
+    }
+
+    app.get(`${simulationRoutesPage}/:method/{*routePath}`, (req, res) => {
+      // The original path preserves a final slash in the advertised route.
+      const routeId = detailRouteId(req.path);
+      if (!routeId) return res.status(404).json({ error: "Route not found" });
+      const route = simulationStore.schema.simulationRoutes.selectById(
+        simulationStore.store.getState(),
+        { id: routeId },
+      );
+      if (!route || route.url === "") return res.status(404).json({ error: "Route not found" });
+
+      const [primary, ...fallbacks] = routeDefinitions.get(routeId) ?? [];
+      const routeContract = routeContractEntries.get(routeId);
+      return res.status(200).json({
+        ...describeRoute(route, primary?.openapi, routeContract),
+        ...(fallbacks.length > 0
+          ? {
+              fallbacks: fallbacks.map(({ route, openapi }) =>
+                describeRoute(route, openapi, routeContract),
+              ),
+            }
+          : {}),
+      });
+    });
+
+    async function registerOpenApiRoutes() {
+      for (const initialize of initializeOpenApi) await initialize();
+    }
+
+    let ready: Promise<void> | undefined;
+    const ensureReady = () =>
+      (ready ??= Promise.all([
+        simulationStore.store.run(function* () {
+          // Give the store's child scopes a chance to initialize.
+          yield* sleep(0);
+        }),
+        registerOpenApiRoutes(),
+      ]).then(() => {
+        const routes = Object.fromEntries(
+          [...routeDefinitions].map(([id, [{ route }]]) => [id, route]),
+        );
+        simulationStore.store.dispatch(
+          simulationStore.actions.batchUpdater([
+            simulationStore.schema.simulationRoutes.add(routes),
+          ]),
+        );
+      }));
 
     const genericAppServer = createAppServer(app, protocol);
     const diagnosticEvents = createDiagnosticEvents(simulationStore.store, simulationDiagnostics);
@@ -434,7 +822,49 @@ export function createFoundationSimulationServer<
     });
 
     return {
+      generateTypes: async (options: GenerateTypesOptions) => {
+        const documents = [...openapiDocuments.values()];
+        const outputPaths =
+          typeof options.outputPath === "string" ? [options.outputPath] : [...options.outputPath];
+
+        if (documents.length === 0) {
+          throw new Error("Cannot generate OpenAPI types without an OpenAPI document");
+        }
+        if (documents.length !== outputPaths.length) {
+          throw new Error(
+            `Expected ${documents.length} OpenAPI type output paths, received ${outputPaths.length}`,
+          );
+        }
+        await checkTypeOutputPaths(outputPaths);
+
+        await Promise.all(
+          documents.map(({ document }, index) =>
+            generateOpenApiTypes(document, {
+              ...options,
+              outputPath: outputPaths[index]!,
+            }),
+          ),
+        );
+      },
       listen: async (...listenArgs: Parameters<typeof genericAppServer.listen> | undefined[]) => {
+        const jobs = [...openapiDocuments.values()].flatMap(({ document, generateTypes }) =>
+          generateTypes ? [{ document, options: generateTypes }] : [],
+        );
+        await ensureReady();
+
+        // Register dashboards after API handlers so an API operation at the same
+        // path wins, while unknown API paths can still fall through to the page.
+        if (!catchAllRegistered) {
+          catchAllRegistered = true;
+          if (simulationContextPage !== defaultSimulationPage) {
+            app.get(defaultSimulationPage, sendDashboard);
+            app.post(defaultSimulationPage, updateDashboard);
+          }
+          app.get(simulationContextPage, sendDashboard);
+          app.post(simulationContextPage, updateDashboard);
+          app.all("/{*splat}", (_req, res) => res.status(404).json({ error: "not found" }));
+        }
+
         // over and above the `net` listen behavior, allow setting:
         if (listenArgs.length === 0) {
           // no args, use default port
@@ -462,6 +892,26 @@ export function createFoundationSimulationServer<
         }
 
         const address = server.address();
+        const typeGeneration =
+          jobs.length > 0
+            ? nextTurn()
+                .then(async () => {
+                  await checkTypeOutputPaths(jobs.map(({ options }) => options.outputPath));
+                  await Promise.all(
+                    jobs.map(async ({ document, options }) => {
+                      try {
+                        await generateOpenApiTypes(document, { ...options, skipIfUnchanged: true });
+                      } catch (error) {
+                        console.error(
+                          `Unable to generate OpenAPI types at ${options.outputPath}`,
+                          error,
+                        );
+                      }
+                    }),
+                  );
+                })
+                .catch((error) => console.error("Unable to generate OpenAPI types", error))
+            : undefined;
         return {
           server,
           port:
@@ -469,6 +919,7 @@ export function createFoundationSimulationServer<
           simulationStore,
           ensureClose: async () => {
             await Promise.all([
+              typeGeneration,
               diagnosticEvents.close(),
               new Promise<void>((resolve) => {
                 server.once("close", resolve);
@@ -487,10 +938,214 @@ export function createFoundationSimulationServer<
   };
 }
 
-const mergeDocumentArray = (documents: PartialDocument[]): Document => {
-  let document = defu({}, ...documents);
-  return document as Document;
+const mergeDocumentArray = (_documents: (OpenApiDocument | PartialDocument)[]): OpenApiDocument => {
+  const versions = new Set(
+    _documents.map((doc) => doc.openapi?.split(".").slice(0, 2).join(".")).filter(Boolean),
+  );
+  if (versions.size > 1)
+    throw new Error("Use separate openapi entries for different OpenAPI versions");
+  const document = defu({}, ..._documents);
+  return document as OpenApiDocument;
 };
+
+type HandlerEntries<Handler> = { [name: string]: Handler | HandlerEntries<Handler> };
+
+function flattenHandlerObject<Handler>(
+  entries: HandlerEntries<Handler>,
+  prefix?: string,
+): Record<string, Handler> {
+  const result: Record<string, Handler> = Object.create(null);
+  for (const [key, handler] of Object.entries(entries)) {
+    const name = prefix ? `${prefix}/${key}` : key;
+    if (typeof handler === "function") {
+      result[name] = handler;
+    } else {
+      Object.assign(result, flattenHandlerObject(handler as HandlerEntries<Handler>, name));
+    }
+  }
+  return result;
+}
+
+function normalizeRouteId(routeId: string): string {
+  const separator = routeId.indexOf(":");
+  if (separator < 0) return routeId.toLowerCase();
+  const method = routeId.slice(0, separator).toLowerCase();
+  const routePath = routeId.slice(separator + 1);
+  return `${method}:${routePath.startsWith("/") ? routePath : `/${routePath}`}`;
+}
+
+function summarizeRoute(route: SimulationRoute) {
+  return {
+    method: route.method.toUpperCase(),
+    path: route.url,
+    ...(route.operationId ? { operationId: route.operationId } : {}),
+    ...(route.behavior ? { behavior: route.behavior } : {}),
+    ...(route.validation !== undefined ? { validation: route.validation } : {}),
+    defaultStatus: route.defaultCode,
+    responseStatuses: route.responses,
+  };
+}
+
+function serializeRouteContract(contract: RouteContract) {
+  const request = Object.fromEntries(
+    Object.entries(contract.request ?? {}).map(([location, schema]) => [
+      location,
+      toJsonSchema(schema, "input"),
+    ]),
+  );
+  const responses = Object.fromEntries(
+    Object.entries(contract.responses ?? {}).map(([status, response]) => [
+      status,
+      {
+        ...(response.description ? { description: response.description } : {}),
+        contentType: response.contentType ?? "application/json",
+        ...(response.schema ? { schema: toJsonSchema(response.schema, "output") } : {}),
+        ...(response.example !== undefined ? { example: response.example } : {}),
+      },
+    ]),
+  );
+  return { source: "zod", request, responses };
+}
+
+function routeContractStatusCodes(contract: RouteContract): number[] {
+  const statuses = new Set<number>();
+  for (const key of Object.keys(contract.responses ?? {})) {
+    if (/^\d{3}$/.test(key)) statuses.add(Number(key));
+    else if (/^[1-5]XX$/.test(key)) statuses.add(Number(key[0]) * 100);
+  }
+  if (statuses.size === 0 && contract.responses?.default) statuses.add(200);
+  return [...statuses].sort((a, b) => a - b);
+}
+
+function defaultStatusFromCodes(statuses: number[]): number {
+  return statuses.find((status) => status >= 200 && status < 300) ?? statuses[0] ?? 200;
+}
+
+function toJsonSchema(schema: z.ZodType, io: "input" | "output") {
+  try {
+    return z.toJSONSchema(schema, { io });
+  } catch (error) {
+    return {
+      unavailable:
+        error instanceof Error ? error.message : "Unable to convert schema to JSON Schema",
+    };
+  }
+}
+
+function normalizeOpenApiUrl(url: string): string {
+  const queryStart = url.indexOf("?");
+  const pathname = queryStart < 0 ? url : url.slice(0, queryStart);
+  const query = queryStart < 0 ? "" : url.slice(queryStart);
+  return normalizeOpenApiPath(pathname) + query;
+}
+
+function wrapOpenApiResponse(
+  res: ExpressResponse,
+  options: {
+    operation: Operation;
+    validateResponse: ReturnType<typeof createOperationValidators>["validateResponse"];
+    method: string;
+    verbose: boolean | undefined;
+  },
+): () => void {
+  const { operation, validateResponse, method, verbose } = options;
+  const originalSend = res.send;
+  const originalEnd = res.end;
+  let restored = false;
+  const restore = () => {
+    if (restored) return;
+    restored = true;
+    res.send = originalSend;
+    res.end = originalEnd;
+  };
+  const ensureContentType = () => {
+    if (res.get("content-type")) return;
+    const selected = selectResponse(operation, res.statusCode);
+    const mediaType = selectResponseContent(selected?.response)?.mediaType;
+    if (mediaType) res.set("Content-Type", mediaType);
+  };
+
+  res.send = (body: unknown) => {
+    ensureContentType();
+    return originalSend.call(res, body);
+  };
+  res.end = ((chunk?: unknown, encoding?: BufferEncoding | (() => void), callback?: () => void) => {
+    if (!res.headersSent && method !== "HEAD" && ![204, 205, 304].includes(res.statusCode)) {
+      ensureContentType();
+      const result = validateResponse(
+        typeof chunk === "string" && typeof encoding === "string"
+          ? Buffer.from(chunk, encoding)
+          : typeof chunk === "function"
+            ? undefined
+            : chunk,
+        res.statusCode,
+        res.get("content-type"),
+      );
+      if (!result.success) {
+        if (verbose) console.dir({ errors: result.errors, operation }, { depth: 10 });
+        const status = res.statusCode;
+        restore();
+        res.removeHeader("ETag");
+        res.removeHeader("Content-Length");
+        res.removeHeader("Content-Encoding");
+        const done =
+          typeof chunk === "function"
+            ? chunk
+            : typeof encoding === "function"
+              ? encoding
+              : callback;
+        if (done) res.once("finish", () => done.call(res));
+        return res
+          .status(502)
+          .type("application/json")
+          .json({
+            status: 502,
+            err: result.errors,
+            response: { status, json: chunk },
+            operation,
+          });
+      }
+    }
+    return Reflect.apply(originalEnd, res, [chunk, encoding, callback]);
+  }) as ExpressResponse["end"];
+
+  return restore;
+}
+
+function isJsonHandlerResult(value: unknown): value is { status: number; json: unknown } {
+  return Boolean(
+    value &&
+    typeof value === "object" &&
+    "status" in value &&
+    typeof value.status === "number" &&
+    "json" in value,
+  );
+}
+
+function normalizeHeaders(headers: ExpressRequest["headers"]): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]),
+  );
+}
+
+function parseCookies(header: string | undefined): Record<string, unknown> {
+  if (!header) return {};
+  return Object.fromEntries(
+    header.split(";").flatMap((part) => {
+      const separator = part.indexOf("=");
+      if (separator < 0) return [];
+      const name = part.slice(0, separator).trim();
+      const value = part.slice(separator + 1).trim();
+      if (!name) return [];
+      try {
+        return [[name, decodeURIComponent(value)] as const];
+      } catch {
+        // Keep malformed cookie values opaque rather than failing unrelated routes.
+        return [[name, value] as const];
+      }
+    }),
+  );
+}
 
 /**
  * Configures and immediately starts the foundation simulation server.

@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { convertObjToProp } from "@simulacrum/foundation-simulator";
 import { faker } from "@faker-js/faker";
+import { createHash } from "node:crypto";
+import { blobBytes } from "../utils.ts";
 
 export const githubUserSchema = z
   .object({
@@ -264,10 +266,12 @@ export type GitHubRepository = z.infer<typeof githubRepositorySchema>;
 
 export const githubBranchSchema = z.object({
   name: z.string().optional().default("main"),
-  commit: z.object({ sha: z.string().optional(), url: z.string().optional() }).default({
-    sha: faker.git.commitSha(),
-    // @ts-expect-error
-    url: `https://api.github.com/repos/octocat/Hello-World/commits/${this?.sha}`,
+  commit: z.object({ sha: z.string().optional(), url: z.string().optional() }).default(() => {
+    const sha = faker.git.commitSha();
+    return {
+      sha,
+      url: `https://api.github.com/repos/octocat/Hello-World/commits/${sha}`,
+    };
   }),
   protected: z.boolean().optional().default(true),
   protection: z.any().optional(),
@@ -353,9 +357,8 @@ export const githubBlobSchema = z
     encoding: z.union([z.literal("string"), z.literal("base64")]).default("string"),
     owner: z.string(),
     repo: z.string(),
-    // below we ensure that one of these is specified, but the other is then optional
-    path: z.string(),
-    sha: z.string(),
+    path: z.string().default(""),
+    sha: z.string().default(""),
   })
   .transform((blob, ctx) => {
     if (!blob.path && !blob.sha) {
@@ -366,6 +369,10 @@ export const githubBlobSchema = z
       return z.NEVER;
     }
 
+    if (!blob.sha) {
+      const bytes = blobBytes(blob);
+      blob.sha = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+    }
     return blob;
   });
 export type GitHubBlob = z.infer<typeof githubBlobSchema>;
@@ -397,10 +404,19 @@ export const convertInitialStateToStoreState = (initialState: GitHubStore | unde
   const storeObject = {
     users: convertObjToProp(initialState.users, "login"),
     installations: convertObjToProp(initialState.installations, "id"),
-    repositories: convertObjToProp(initialState.repositories, "name"),
+    repositories: Object.fromEntries(
+      initialState.repositories.map((repo) => [`${repo.owner}/${repo.name}`, repo]),
+    ),
     branches: convertObjToProp(initialState.branches, "name"),
     organizations: convertObjToProp(initialState.organizations, "login"),
-    blobs: convertObjToProp(initialState.blobs),
+    blobs: Object.fromEntries(
+      initialState.blobs.map((blob) => [
+        blob.path
+          ? `${blob.owner}/${blob.repo}/${blob.path}`
+          : `sha:${blob.owner}/${blob.repo}/${blob.sha}`,
+        blob,
+      ]),
+    ),
   };
 
   return storeObject;

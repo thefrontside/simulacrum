@@ -1,18 +1,17 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { FoundationSimulatorListening } from "@simulacrum/foundation-simulator";
 import { simulation } from "../src/index.ts";
-import type { ExtendedSimulationStore } from "../src/store/index.ts";
 
 let basePort = 3330;
 let host = "http://localhost";
 let url = `${host}:${basePort}`;
 
 describe.sequential("GET user endpoints", () => {
-  let server: FoundationSimulatorListening<ExtendedSimulationStore>;
+  let server: FoundationSimulatorListening<unknown>;
   beforeAll(async () => {
     let app = simulation({
       initialState: {
-        users: [],
+        users: [{ login: "example", id: 42, organizations: ["lovely-org"] }],
         organizations: [{ login: "lovely-org" }],
         repositories: [{ owner: "lovely-org", name: "awesome-repo" }],
         branches: [{ name: "main" }],
@@ -23,6 +22,12 @@ describe.sequential("GET user endpoints", () => {
   });
   afterAll(async () => {
     await server.ensureClose();
+  });
+
+  it("serves the authenticated fixture as a public user", async () => {
+    const response = await fetch(`${url}/user`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ login: "example", id: 42, type: "User" });
   });
 
   describe("/user/memberships/orgs", () => {

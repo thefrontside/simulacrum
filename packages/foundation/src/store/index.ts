@@ -68,6 +68,7 @@ export type BaseActions = {
     url: string;
     query: Record<string, unknown>;
     body: unknown;
+    countRoute?: boolean;
   }) => unknown;
 };
 
@@ -160,6 +161,7 @@ export function createSimulationStore<
     url: string;
     query: Record<string, unknown>;
     body: unknown;
+    countRoute?: boolean;
   }>("simulationLog", function* (ctx, next) {
     const { method, url, query, body } = ctx.payload;
     const timestamp = Date.now();
@@ -183,13 +185,12 @@ export function createSimulationStore<
       ...(expiredLogIds.length ? [schema.simulationLogs.remove(expiredLogIds)] : []),
     ]);
 
-    // attempt to increment `route.calls`
-    const id = `${method.toLowerCase()}:${url}`;
-    const route = yield* select(schema.simulationRoutes.selectById, {
-      id,
-    });
-    if (route.url !== "") {
-      yield* schema.update(schema.simulationRoutes.merge({ [id]: { calls: route.calls + 1 } }));
+    if (ctx.payload.countRoute !== false) {
+      const id = `${method.toLowerCase()}:${url}`;
+      const route = yield* select(schema.simulationRoutes.selectById, { id });
+      if (route.url !== "") {
+        yield* schema.update(schema.simulationRoutes.merge({ [id]: { calls: route.calls + 1 } }));
+      }
     }
 
     yield* next();

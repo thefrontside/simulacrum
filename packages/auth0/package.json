@@ -71,7 +71,7 @@
     "html-entities": "^2.5.2",
     "jose": "^5.9.6",
     "jsesc": "^3.1.0",
-    "zod": "^4.4.3"
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@simulacrum/server": "workspace:^",

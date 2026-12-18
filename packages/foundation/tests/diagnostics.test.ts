@@ -67,7 +67,7 @@ describe("foundation diagnostics", () => {
       redirect: "manual",
     });
     expect(response.status).toBe(302);
-    expect(response.headers.get("location")).toBe("/");
+    expect(response.headers.get("location")).toBe("/_simulation");
   });
 
   it("exposes routes and request logs once, inside the full state snapshot", async () => {
@@ -81,6 +81,29 @@ describe("foundation diagnostics", () => {
     expect(Object.values(diagnostics.state.simulationLogs).at(-1)?.message).toBe(
       "GET /_simulation/state",
     );
+  });
+
+  it("links to root routes and preserves empty segments in both discovery views", async ({
+    onTestFinished,
+  }) => {
+    const simulator = await createFoundationSimulationServer({
+      simulationRoutesPage: "/control/routes/",
+      extendRouter(router) {
+        router.get(["/", "/items//details/"], (_req, res) => res.send("ok"));
+      },
+    })().listen(0);
+    onTestFinished(() => simulator.ensureClose());
+    const base = `http://127.0.0.1:${simulator.port}`;
+    const dashboard = await (await fetch(`${base}/_simulation`)).text();
+    const inventory = await (await fetch(`${base}/_simulation/info`)).json();
+    for (const path of ["/", "/items//details/"]) {
+      const detailUrl = `/control/routes/GET${path}`;
+      expect(dashboard).toContain(`href="${detailUrl}"`);
+      expect(inventory).toMatchObject({
+        routes: expect.arrayContaining([expect.objectContaining({ path, detailUrl })]),
+      });
+      expect(await (await fetch(base + detailUrl)).json()).toMatchObject({ path });
+    }
   });
 
   it("retains only the most recent 5,000 request logs", async ({ onTestFinished }) => {
@@ -219,7 +242,7 @@ describe("foundation diagnostics", () => {
   it("keeps the /_simulation namespace local while proxying application WebSocket upgrades", async ({
     onTestFinished,
   }) => {
-    const upstream = createServer((_req, res) => res.writeHead(404).end());
+    const upstream = createServer((req, res) => res.writeHead(200).end(req.url));
     const application = new WebSocketServer({ server: upstream });
     application.on("connection", (socket, request) => socket.send(request.url ?? ""));
     upstream.listen(0, "127.0.0.1");
@@ -237,6 +260,19 @@ describe("foundation diagnostics", () => {
     const simulator = await createFoundationSimulationServer({
       port: 0,
       proxyAndSave: `http://127.0.0.1:${address.port}`,
+      simulationContextPage: "/control",
+      simulationInfoPage: "/control/info",
+      simulationRoutesPage: "/control/routes/",
+      openapi: [
+        {
+          document: {
+            openapi: "3.1.0",
+            info: { title: "Local spec", version: "1" },
+            paths: { "/items": { get: { responses: { 200: { description: "OK" } } } } },
+          },
+          handlers: () => ({}),
+        },
+      ],
     })().listen(0);
     onTestFinished(() => simulator.ensureClose());
 
@@ -246,6 +282,12 @@ describe("foundation diagnostics", () => {
     );
 
     const httpOrigin = `http://127.0.0.1:${simulator.port}`;
+    const info = await fetch(`${httpOrigin}/control/info`);
+    expect(await info.json()).toMatchObject({ version: 1, routes: [{ path: "/items" }] });
+    const spec = await fetch(`${httpOrigin}/control/routes/specs/openapi-%31`);
+    expect(await spec.json()).toMatchObject({ info: { title: "Local spec" } });
+    const applicationRoute = await fetch(`${httpOrigin}/control/routes/GET/unclaimed`);
+    expect(await applicationRoute.text()).toBe("/control/routes/GET/unclaimed");
     const response = await fetch(`${httpOrigin}/_simulation/state`);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ type: "snapshot", state: {} });
@@ -256,7 +298,16 @@ describe("foundation diagnostics", () => {
       redirect: "manual",
     });
     expect(form.status).toBe(302);
-    expect(form.headers.get("location")).toBe("/");
+    expect(form.headers.get("location")).toBe("/control");
+    expect(await (await fetch(`${httpOrigin}/control`)).text()).toContain(
+      "Simulation Server Routes",
+    );
+    const customForm = await fetch(`${httpOrigin}/control`, {
+      method: "POST",
+      body: new URLSearchParams(),
+      redirect: "manual",
+    });
+    expect(customForm.status).toBe(302);
 
     const missing = await fetch(`${httpOrigin}/_simulation/missing`);
     expect(missing.status).toBe(404);
