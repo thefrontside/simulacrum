@@ -73,7 +73,7 @@ const app = simulation();
 app.listen(4400, () => console.log(`auth0 simulation server started at https://localhost:4400`));
 ```
 
-By passing an `initialState`, you may control the initial users in the store.
+By passing an `initialState`, you may control the initial users in the store, and optionally its OAuth [`clients`](#oauth-clients-mcp).
 
 ```js
 const app = simulation({
@@ -309,7 +309,7 @@ As on Auth0's own login page, `/authorize` opens a login transaction and sends t
 
 ### OAuth clients (MCP)
 
-OAuth clients that don't use OIDC can sign in too, such as an [MCP](https://modelcontextprotocol.io/specification/draft/basic/authorization) client signing into an MCP server that trusts the simulator. They discover it through `/.well-known/oauth-authorization-server` (RFC 8414), whose metadata advertises PKCE (`S256` and `plain`), client ID metadata documents and dynamic client registration at `/oidc/register` (RFC 7591), as Auth0 does. Any client ID is accepted, a metadata document URL included, so the document isn't fetched and registered clients aren't stored. A `resource` (RFC 8707) sets the access token's `aud`, as `audience` does; the code exchange and refreshes keep the audience of the authorization request, and the token request can name another. When the authorization request carried a `code_challenge`, `/oauth/token` checks the `code_verifier`, and `/authorize` refuses a `code_challenge_method` other than `S256` or `plain` with `invalid_request` (RFC 7636 §4.4.1). A mismatch gets `invalid_grant` with Auth0's [`Failed to verify code verifier`](https://community.auth0.com/t/need-help-with-failed-to-verify-code-verifier/73369), and the code can't be tried again. Auth0 doesn't document the status for this, so it's `403`, as for an invalid code. The callback and a `web_message` response carry `iss` (RFC 9207), and access tokens carry `azp`. Redirect URIs and scopes are not checked.
+OAuth clients that don't use OIDC can sign in too, such as an [MCP](https://modelcontextprotocol.io/specification/draft/basic/authorization) client signing into an MCP server that trusts the simulator. They discover it through `/.well-known/oauth-authorization-server` (RFC 8414), whose metadata advertises PKCE (`S256` and `plain`), client ID metadata documents and dynamic client registration at `/oidc/register` (RFC 7591), as Auth0 does. Any client ID is accepted, a metadata document URL included, so the document isn't fetched. Registered clients are kept in the store's `clients` table, which `initialState.clients` can fill with known ones (each needs a `client_id`), and which a test can read through `extendRouter`'s `simulationStore`. A `resource` (RFC 8707) sets the access token's `aud`, as `audience` does; the code exchange and refreshes keep the audience of the authorization request, and the token request can name another. When the authorization request carried a `code_challenge`, `/oauth/token` checks the `code_verifier`, and `/authorize` refuses a `code_challenge_method` other than `S256` or `plain` with `invalid_request` (RFC 7636 §4.4.1). As in Auth0, a mismatch gets `403` `invalid_grant` and the code can't be tried again, while a missing `code_verifier` gets `400` `invalid_request`. A refresh token whose user isn't in the store, such as one from before a restart, gets Auth0's `403` `invalid_grant`, so the client starts a new login. The callback and a `web_message` response carry `iss` (RFC 9207), and access tokens carry `azp`. Redirect URIs and scopes are not checked.
 
 ### Management API
 

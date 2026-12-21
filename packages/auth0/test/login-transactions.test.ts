@@ -1,6 +1,7 @@
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { decodeJwt } from "jose";
 import Keygrip from "keygrip";
+import { encode } from "base64-url";
 import type { FoundationSimulatorListening } from "@simulacrum/foundation-simulator";
 import { simulation } from "../src/index.ts";
 
@@ -155,6 +156,29 @@ describe("login transactions", () => {
     let res = await token({ grant_type: "refresh_token", refresh_token });
 
     expect(res.status).toBe(200);
+  });
+
+  it.each([
+    ["for a user the store doesn't have", encode(JSON.stringify({ user: { id: "auth0|gone" } }))],
+    ["the simulator didn't issue", "made-up"],
+  ])("refuses a refresh token %s", async (_, refresh_token) => {
+    let res = await token({ grant_type: "refresh_token", refresh_token });
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({
+      error: "invalid_grant",
+      error_description: "Unknown or invalid refresh token.",
+    });
+  });
+
+  it("requires a refresh token to refresh", async () => {
+    let res = await token({ grant_type: "refresh_token" });
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: "invalid_request",
+      error_description: "Missing required parameter: refresh_token",
+    });
   });
 
   it("issues a code a silent login can exchange", async () => {

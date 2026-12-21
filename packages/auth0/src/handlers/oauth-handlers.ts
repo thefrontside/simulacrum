@@ -84,12 +84,17 @@ export const createTokens = async ({
 
   // TODO: check refresh_token expiry date
   if (grant_type === "refresh_token") {
-    let { refresh_token: refreshTokenValue } = body;
-    let refreshToken: RefreshToken = JSON.parse(decode(refreshTokenValue));
+    let refreshTokenValue = firstString(body.refresh_token);
+    if (!refreshTokenValue) {
+      throw new InvalidRequestError("Missing required parameter: refresh_token");
+    }
+    let refreshToken = parseRefreshToken(refreshTokenValue);
 
     let findUser = createPersonQuery(simulationStore);
 
-    user = findUser((person) => person.id === refreshToken.user.id);
+    user = findUser((person) => person.id === refreshToken?.user?.id);
+    // such as one from before a restart, so that the client starts a new login
+    if (!refreshToken || !user) throw new InvalidGrantError("Unknown or invalid refresh token.");
 
     nonce = refreshToken.nonce;
     grantedAudience = refreshToken.aud;
@@ -192,16 +197,25 @@ export class AccessDeniedError extends Error {}
 
 export class InvalidGrantError extends Error {}
 
+export class InvalidRequestError extends Error {}
+
+const parseRefreshToken = (value: string): RefreshToken | undefined => {
+  try {
+    return JSON.parse(decode(value)) ?? undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 // PKCE (RFC 7636), when the authorization request carried a challenge
 const verifyCodeChallenge = (authorizeQuery: Record<string, unknown>, codeVerifier: unknown) => {
   let challenge = firstString(authorizeQuery.code_challenge);
   if (!challenge) return;
   let method = firstString(authorizeQuery.code_challenge_method) ?? "plain";
   let verifier = firstString(codeVerifier);
+  if (!verifier) throw new InvalidRequestError("Parameter 'code_verifier' is required");
   let computed =
-    verifier && method === "S256"
-      ? createHash("sha256").update(verifier).digest("base64url")
-      : verifier;
+    method === "S256" ? createHash("sha256").update(verifier).digest("base64url") : verifier;
   if (computed !== challenge) {
     // Auth0's wording: https://community.auth0.com/t/need-help-with-failed-to-verify-code-verifier/73369
     throw new InvalidGrantError("Failed to verify code verifier");

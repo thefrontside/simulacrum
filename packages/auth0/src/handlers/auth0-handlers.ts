@@ -4,7 +4,12 @@ import type { Auth0Configuration, QueryParams, ResponseModes } from "../types.ts
 import { createLoginRedirectHandler } from "./login-redirect.ts";
 import { createWebMessageHandler } from "./web-message.ts";
 import { loginView } from "../views/login.ts";
-import { AccessDeniedError, InvalidGrantError, createTokens } from "./oauth-handlers.ts";
+import {
+  AccessDeniedError,
+  InvalidGrantError,
+  InvalidRequestError,
+  createTokens,
+} from "./oauth-handlers.ts";
 import { createActionsRunner } from "../actions/actions-runner.ts";
 import { assert } from "assert-ts";
 import { stringify } from "querystring";
@@ -340,14 +345,16 @@ export const createAuth0Handlers = (
           // Auth0 answers 403 here, not RFC 6749's 400:
           // https://community.auth0.com/t/authorisation-code-flow-error-403/73029
           res.status(403).json({ error: "invalid_grant", error_description: error.message });
+        } else if (error instanceof InvalidRequestError) {
+          res.status(400).json({ error: "invalid_request", error_description: error.message });
         } else {
           next(error);
         }
       }
     },
 
-    // RFC 7591 dynamic client registration, which Auth0 serves here. Every client ID is accepted
-    // at /authorize and /oauth/token, so the client isn't stored
+    // RFC 7591 dynamic client registration, which Auth0 serves here. The client is kept in the store
+    // for tests to look up, though /authorize and /oauth/token accept any client ID
     ["/oidc/register"]: function (req, res) {
       let metadata: Record<string, unknown> = req.body ?? {};
       let redirectUris = metadata.redirect_uris;
@@ -363,7 +370,7 @@ export const createAuth0Handlers = (
         return;
       }
       let authMethod = firstString(metadata.token_endpoint_auth_method) ?? "client_secret_basic";
-      res.status(201).json({
+      let client = {
         ...metadata,
         client_id: faker.string.alphanumeric(32),
         client_id_issued_at: epochTime(),
@@ -372,7 +379,10 @@ export const createAuth0Handlers = (
           client_secret: faker.string.alphanumeric(64),
           client_secret_expires_at: 0,
         }),
-      });
+      };
+      let { store, schema, actions } = simulationStore;
+      store.dispatch(actions.batchUpdater([schema.clients.add({ [client.client_id]: client })]));
+      res.status(201).json(client);
     },
 
     ["/v2/logout"]: function (req, res) {

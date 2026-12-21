@@ -12,6 +12,7 @@ import {
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import type { FoundationSimulatorListening } from "@simulacrum/foundation-simulator";
 import { simulation } from "../src/index.ts";
+import type { ExtendedSimulationStore } from "../src/store/index.ts";
 
 // An MCP server protected by the simulator, signed into by the official MCP client SDK: discovery,
 // client registration (CIMD or dynamic), PKCE, RFC 8707 resource indicators and refresh.
@@ -264,11 +265,20 @@ describe("MCP clients", () => {
 
 describe("OAuth clients without OIDC", () => {
   let auth0: FoundationSimulatorListening<unknown>;
+  let store: ExtendedSimulationStore;
+  let seededClient = {
+    client_id: "seeded-client",
+    client_name: "Seeded",
+    logo_uri: "https://x.example/l.png",
+  };
   let verifier = "a-verifier-of-at-least-forty-three-characters-long";
   let challenge = createHash("sha256").update(verifier).digest("base64url");
 
   beforeAll(async () => {
-    auth0 = await simulation({ initialState: { users: [person] } }).listen(auth0Port);
+    auth0 = await simulation({
+      initialState: { users: [person], clients: [seededClient] },
+      extend: { extendRouter: (_router, simulationStore) => void (store = simulationStore) },
+    }).listen(auth0Port);
   });
 
   afterAll(async () => {
@@ -288,7 +298,9 @@ describe("OAuth clients without OIDC", () => {
       })}`,
     );
 
-  let exchange = (code: string, codeVerifier: string) =>
+  let findClient = (id: string) => store.schema.clients.selectById(store.store.getState(), { id });
+
+  let exchange = (code: string, codeVerifier?: string) =>
     fetch(`${auth0Url}/oauth/token`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -296,7 +308,7 @@ describe("OAuth clients without OIDC", () => {
         grant_type: "authorization_code",
         client_id: "https://client.example/oauth/metadata.json",
         code,
-        code_verifier: codeVerifier,
+        ...(codeVerifier && { code_verifier: codeVerifier }),
         redirect_uri: redirectUrl,
       }),
     });
@@ -326,6 +338,17 @@ describe("OAuth clients without OIDC", () => {
     expect(await res.json()).toEqual({
       error: "invalid_grant",
       error_description: "Failed to verify code verifier",
+    });
+  });
+
+  it("requires a code verifier when the authorization request had a challenge", async () => {
+    let callback = await completeHostedLogin(authorizationUrl());
+    let res = await exchange(callback.get("code") ?? "");
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: "invalid_request",
+      error_description: "Parameter 'code_verifier' is required",
     });
   });
 
@@ -392,5 +415,20 @@ describe("OAuth clients without OIDC", () => {
       client_id: expect.any(String),
       client_secret: expect.any(String),
     });
+  });
+
+  it("keeps a registered client in the store", async () => {
+    let res = await fetch(`${auth0Url}/oidc/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client_name: "Registered", redirect_uris: [redirectUrl] }),
+    });
+    let registered = (await res.json()) as { client_id: string };
+
+    expect(findClient(registered.client_id)).toEqual(registered);
+  });
+
+  it("starts with the clients of the initial state", () => {
+    expect(findClient(seededClient.client_id)).toEqual(seededClient);
   });
 });
