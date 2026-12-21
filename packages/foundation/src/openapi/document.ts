@@ -98,3 +98,10 @@ export function mergeDocumentArray(
   const document = defu({}, ...documents);
   return document as OpenApiDocument;
 }
+
+// Standalone route fragments can omit the document header.
+export function documentVersion(version = "3.1.0"): OpenApiVersion {
+  const minor = version.match(/^(3\.[012])\.\d+$/)?.[1];
+  if (minor === "3.0" || minor === "3.1" || minor === "3.2") return minor;
+  throw new Error(`Unsupported OpenAPI version: ${version}`);
+}

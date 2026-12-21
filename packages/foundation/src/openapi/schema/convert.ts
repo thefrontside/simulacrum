@@ -1,16 +1,16 @@
-import type { OpenApiVersion } from "./document.ts";
+import type { OpenApiVersion } from "../document.ts";
 import { z } from "zod";
-import { convertArraySchema, stableJson } from "./schema-arrays.ts";
-import { validateFormatBounds, validateOpenApiFormat } from "./schema-formats.ts";
-import { applyLogicalKeywords, parseConjunction, parseInSequence } from "./schema-logic.ts";
-import { SchemaEvaluation } from "./schema-unevaluated.ts";
-import { annotationSchemaKeywords, recognizedSchemaKeywords } from "./schema-keywords.ts";
+import { convertArraySchema, stableJson } from "./arrays.ts";
+import { validateFormatBounds, validateOpenApiFormat } from "./formats.ts";
+import { applyLogicalKeywords, parseConjunction, parseInSequence } from "./logic.ts";
+import { SchemaEvaluation } from "./unevaluated.ts";
+import { annotationSchemaKeywords, recognizedSchemaKeywords } from "./keywords.ts";
 import {
   resolveReferencedSchema,
   resolveSchemaBaseUri,
   type OpenApiRefResolver,
   type ResolvedSchema,
-} from "./parser.ts";
+} from "../references.ts";
 
 type ZodTypeAny = z.ZodType;
 

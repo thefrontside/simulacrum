@@ -4,13 +4,13 @@ import {
   resolveReferencedSchema,
   resolveSchemaBaseUri,
   type OpenApiRefResolver,
-} from "./parser.ts";
+} from "./references.ts";
 import {
   allowsOpenApi30Keywords,
   exclusiveBounds,
   type createOpenApiSchemaConverter,
   type SchemaOptions,
-} from "./schema.ts";
+} from "./schema/convert.ts";
 
 const skipSample = Symbol("skip sample");
 const maxMockAttempts = 8;

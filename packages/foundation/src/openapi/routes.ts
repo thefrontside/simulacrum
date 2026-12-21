@@ -8,10 +8,12 @@ import { mergeDocumentArray, type OpenApiDocument } from "./document.ts";
 import { normalizeOpenApiUrl, readOpenApiRequest, wrapOpenApiResponse } from "./express.ts";
 import type { OpenApiStartupGenerateTypesOptions } from "./generate.ts";
 import { flattenHandlerObject, isJsonHandlerResult, type OpenApiConfig } from "./handlers.ts";
-import { createOperationValidators } from "./index.ts";
+import { createOperationValidators } from "./validation.ts";
 import { createMockResponseGenerator } from "./mock.ts";
+import { createMockFaker } from "./mock-sampler.ts";
 import { parseOpenApiSpec, type Operation } from "./parser.ts";
-import { defaultResponseStatus, isJsonMediaType, responseStatusCodes } from "./response.ts";
+import { isJsonMediaType } from "./media.ts";
+import { defaultResponseStatus, responseStatusCodes } from "./response.ts";
 
 export type OpenApiRouteSource = { operation: Operation; specId: string };
 
@@ -62,7 +64,7 @@ export function mountOpenApiRoutes<Store>(
 
   function registerRoutes() {
     if (specs.size === 0) return;
-    const mockResponseForOperation = createMockResponseGenerator();
+    const faker = createMockFaker();
     for (const [specId, spec] of specs) {
       const { document, router, requestUrls, apiRoot, additionalOptions, handlers } = spec;
       const { routes } = parseOpenApiSpec(document, apiRoot ?? "/");
@@ -90,6 +92,7 @@ export function mountOpenApiRoutes<Store>(
           responses: responseStatusCodes(operation),
         };
         let validators: ReturnType<typeof createOperationValidators> | undefined;
+        let generateMock: ReturnType<typeof createMockResponseGenerator> | undefined;
 
         router.all(url, async (req, res, next) => {
           if (req.method !== wireMethod) return next("route");
@@ -133,15 +136,15 @@ export function mountOpenApiRoutes<Store>(
           } else {
             const statusCode =
               routeMetadata.url === "" ? definition.defaultCode : routeMetadata.defaultCode;
-            let responseMock: ReturnType<typeof mockResponseForOperation>;
+            let responseMock: ReturnType<NonNullable<typeof generateMock>>;
             try {
-              responseMock = mockResponseForOperation(
+              generateMock ??= createMockResponseGenerator(
+                faker,
                 operation,
                 document,
-                statusCode,
                 additionalOptions,
-                parsed.params,
               );
+              responseMock = generateMock(statusCode, parsed.params);
             } catch (error) {
               return res.status(500).json({
                 error: error instanceof Error ? error.message : String(error),

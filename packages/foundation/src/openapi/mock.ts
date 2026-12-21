@@ -1,20 +1,11 @@
-import { createOpenApiSchemaConverter } from "./schema.ts";
-import type { OpenApiDocument, Operation } from "./parser.ts";
-import { createOpenApiRefResolver, resolveObjectReference } from "./parser.ts";
-import {
-  defaultResponseStatus,
-  isJsonMediaType,
-  selectResponse,
-  selectResponseContent,
-  streamingFeature,
-  normalizeMediaType,
-} from "./response.ts";
-import {
-  createMockFaker,
-  createSchemaSampler,
-  type MockSchemaOptions,
-  type PathParams,
-} from "./mock-sampler.ts";
+import type { Faker } from "@faker-js/faker";
+import { createOpenApiSchemaConverter } from "./schema/convert.ts";
+import type { OpenApiDocument } from "./document.ts";
+import type { Operation } from "./parser.ts";
+import { createOpenApiRefResolver, resolveObjectReference } from "./references.ts";
+import { isJsonMediaType, normalizeMediaType, streamingFeature } from "./media.ts";
+import { defaultResponseStatus, selectResponse, selectResponseContent } from "./response.ts";
+import { createSchemaSampler, type MockSchemaOptions, type PathParams } from "./mock-sampler.ts";
 
 type MockExample = { mock: unknown; serialized?: string };
 type MockResponse = MockExample & { status: number; contentType?: string };
@@ -24,21 +15,20 @@ type MockOptions = MockSchemaOptions & {
   responseForUnhandledRoutes?: OpenApiUnhandledResponsePreference;
 };
 
-export function createMockResponseGenerator() {
-  const faker = createMockFaker();
-  const operations = new WeakMap<Operation, Map<string, MockResponseBuilder | Error>>();
+export function createMockResponseGenerator(
+  faker: Faker,
+  operation: Operation,
+  document: OpenApiDocument,
+  options: MockOptions = {},
+) {
+  const preferExamples = options.responseForUnhandledRoutes === "examples";
+  const responses = new Map<number, MockResponseBuilder | Error>();
 
   return (
-    operation: Operation,
-    document: OpenApiDocument,
     statusCode: number = defaultResponseStatus(operation),
-    options: MockOptions = {},
     params: PathParams = {},
   ): MockResponse => {
-    const responseForUnhandledRoutes = options.responseForUnhandledRoutes ?? "generated";
-    const key = `${statusCode}:${responseForUnhandledRoutes}`;
-    const responses = operations.get(operation) ?? new Map<string, MockResponseBuilder | Error>();
-    let build = responses.get(key);
+    let build = responses.get(statusCode);
     if (build === undefined) {
       try {
         build = prepareMockResponse(
@@ -47,13 +37,12 @@ export function createMockResponseGenerator() {
           document,
           statusCode,
           options,
-          responseForUnhandledRoutes,
+          preferExamples,
         );
       } catch (error) {
         build = error instanceof Error ? error : new Error(String(error));
       }
-      responses.set(key, build);
-      operations.set(operation, responses);
+      responses.set(statusCode, build);
     }
 
     try {
@@ -69,14 +58,14 @@ export function createMockResponseGenerator() {
 }
 
 function prepareMockResponse(
-  faker: ReturnType<typeof createMockFaker>,
+  faker: Faker,
   operation: Operation,
   document: OpenApiDocument,
   statusCode: number,
   options: MockSchemaOptions,
-  preference: OpenApiUnhandledResponsePreference,
+  preferExamples: boolean,
 ): MockResponseBuilder {
-  const mediaType = selectResponseContent(selectResponse(operation, statusCode)?.response);
+  const mediaType = selectResponseContent(selectResponse(operation, statusCode));
   if (!mediaType) {
     return () => ({ status: statusCode, mock: {} });
   }
@@ -89,7 +78,6 @@ function prepareMockResponse(
   const { entry } = mediaType;
   const contentType = concreteMockContentType(mediaType.mediaType);
   const validator = entry.schema === undefined ? undefined : convert(entry.schema);
-  const preferExamples = preference === "examples";
   const sampler = validator
     ? createSchemaSampler(faker, entry.schema, resolveRef, convert, {
         ...schemaOptions,

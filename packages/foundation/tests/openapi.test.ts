@@ -21,12 +21,13 @@ import type {
 } from "../src/index.ts";
 import { createFoundationSimulationServer } from "../src/index.ts";
 import type { OpenApiSchemaType, OpenApiResponseFor } from "../src/openapi/index.ts";
+import { createMockFaker } from "../src/openapi/mock-sampler.ts";
 import type { Operation } from "../src/openapi/parser.ts";
-import { createOpenApiSchemaConverter } from "../src/openapi/schema.ts";
+import { createOpenApiSchemaConverter } from "../src/openapi/schema/convert.ts";
 import type { ResolveJsonPointer } from "../src/openapi/static-types.ts";
 
 type RouteInventory = { routes: { path: string; detailUrl: string }[] };
-const mockResponseForOperation = createMockResponseGenerator();
+const mockFaker = createMockFaker();
 
 const typedOpenApiDocument = {
   openapi: "3.1.0",
@@ -184,7 +185,7 @@ describe("OpenAPI request and schema support", () => {
       },
     };
     const document = { openapi: "3.1.0", info: { title: "test", version: "1" }, paths: {} } as any;
-    const { mock } = mockResponseForOperation(operation, document, 200);
+    const { mock } = createMockResponseGenerator(mockFaker, operation, document)(200);
     const generated = mock as any;
 
     expect(openApiSchemaToZod(schema).safeParse(generated).success).toBe(true);
@@ -221,12 +222,13 @@ describe("OpenAPI request and schema support", () => {
         },
       },
     };
-    const withoutPreference = mockResponseForOperation(exampleOperation, document).mock;
+    const withoutPreference = createMockResponseGenerator(mockFaker, exampleOperation, document)()
+      .mock;
     expect(withoutPreference).not.toHaveProperty("name", example.name);
     expect(openApiSchemaToZod(schema).safeParse(withoutPreference).success).toBe(true);
-    const withExample = mockResponseForOperation(exampleOperation, document, 200, {
+    const withExample = createMockResponseGenerator(mockFaker, exampleOperation, document, {
       responseForUnhandledRoutes: "examples",
-    });
+    })(200);
     expect(withExample.mock).toBe(example);
   });
 
@@ -255,7 +257,9 @@ describe("OpenAPI request and schema support", () => {
         },
       },
     };
-    const response = mockResponseForOperation(operation, document, 200, { formatValidators });
+    const response = createMockResponseGenerator(mockFaker, operation, document, {
+      formatValidators,
+    })(200);
     expect(response.mock).toBe("Fallback fixture");
     expect(fixture.mock.calls[0]).not.toEqual(["Fallback fixture"]);
     expect(fixture).toHaveBeenLastCalledWith("Fallback fixture");
@@ -276,10 +280,11 @@ describe("OpenAPI request and schema support", () => {
       },
     });
 
-    const generated = mockResponseForOperation(
+    const generated = createMockResponseGenerator(
+      mockFaker,
       operation({ type: "array", minItems: 13, items: { type: "string" } }),
       document,
-    );
+    )();
     expect(generated.mock).toHaveLength(13);
     expect(
       openApiSchemaToZod({ type: "array", minItems: 13, items: { type: "string" } }).safeParse(
@@ -287,7 +292,8 @@ describe("OpenAPI request and schema support", () => {
       ).success,
     ).toBe(true);
 
-    const sample = (schema: unknown) => mockResponseForOperation(operation(schema), document).mock;
+    const sample = (schema: unknown) =>
+      createMockResponseGenerator(mockFaker, operation(schema), document)().mock;
     expect(sample({ type: "array", minItems: 3 })).toHaveLength(3);
     expect(sample({ type: "array", contains: { const: "tag" }, minContains: 2 })).toEqual([
       "tag",
@@ -318,14 +324,15 @@ describe("OpenAPI request and schema support", () => {
       }),
     ).toEqual({ count: 500 });
 
-    expect(() => mockResponseForOperation(operation(false), document)).toThrow(
+    expect(() => createMockResponseGenerator(mockFaker, operation(false), document)()).toThrow(
       /Unable to generate a valid mock/,
     );
     expect(() =>
-      mockResponseForOperation(
+      createMockResponseGenerator(
+        mockFaker,
         operation({ type: "array", minItems: 13, maxItems: 12, items: { type: "string" } }),
         document,
-      ),
+      )(),
     ).toThrow(/Unable to generate a valid mock|Cannot generate an array/);
   });
 
@@ -377,7 +384,7 @@ describe("OpenAPI request and schema support", () => {
         },
       },
     };
-    expect(createMockResponseGenerator()(operation, document).mock).toEqual({
+    expect(createMockResponseGenerator(createMockFaker(), operation, document)().mock).toEqual({
       tiny: Number.MIN_VALUE,
       values: [2, 2],
       empty: [],
@@ -392,7 +399,8 @@ describe("OpenAPI request and schema support", () => {
       paths: {},
     } as const;
     const sample = (mediaType: string, schema?: unknown) =>
-      mockResponseForOperation(
+      createMockResponseGenerator(
+        mockFaker,
         {
           operationId: undefined,
           method: "get",
@@ -401,7 +409,7 @@ describe("OpenAPI request and schema support", () => {
           responses: { 200: { content: { [mediaType]: schema === undefined ? {} : { schema } } } },
         },
         document,
-      );
+      )();
     expect(sample("text/plain")).toMatchObject({ contentType: "text/plain", mock: "" });
     expect(
       sample("application/json", {
@@ -526,7 +534,7 @@ describe("OpenAPI request and schema support", () => {
       },
     };
 
-    const { mock } = mockResponseForOperation(operation, document);
+    const { mock } = createMockResponseGenerator(mockFaker, operation, document)();
     expect(mock).toMatchObject({
       stackKey: expect.stringMatching(patterns.stackKey),
       groupName: expect.stringMatching(patterns.groupName),
@@ -570,8 +578,9 @@ describe("OpenAPI request and schema support", () => {
     };
 
     expect(
-      mockResponseForOperation(operation, document, 200, { responseForUnhandledRoutes: "examples" })
-        .mock,
+      createMockResponseGenerator(mockFaker, operation, document, {
+        responseForUnhandledRoutes: "examples",
+      })(200).mock,
     ).toBe("group-documented");
   });
 
@@ -602,7 +611,7 @@ describe("OpenAPI request and schema support", () => {
       },
     };
 
-    const { mock } = mockResponseForOperation(operation, document);
+    const { mock } = createMockResponseGenerator(mockFaker, operation, document)();
     expect(mock).toMatchObject({
       status: "ready",
       apply_run_id: expect.stringMatching(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/),
@@ -738,7 +747,7 @@ describe("OpenAPI request and schema support", () => {
       },
     };
 
-    const { mock } = mockResponseForOperation(operation, document, 200);
+    const { mock } = createMockResponseGenerator(mockFaker, operation, document)(200);
     expect(
       openApiSchemaToZod(schema, {
         resolveRef: (ref) => {

@@ -11,11 +11,12 @@ import { z } from "zod";
 import {
   checkTypeOutputPaths,
   generateOpenApiTypes,
+  mountOpenApiRoutes,
+  selectResponse,
   type GenerateTypesOptions,
-} from "./openapi/generate.ts";
-import type { OpenApiConfig } from "./openapi/handlers.ts";
-import { selectResponse } from "./openapi/response.ts";
-import { mountOpenApiRoutes, type OpenApiRouteSource } from "./openapi/routes.ts";
+  type OpenApiConfig,
+  type OpenApiRouteSource,
+} from "./openapi/index.ts";
 import { isExpressMethod } from "./methods.ts";
 import { createSimulationStore } from "./store/index.ts";
 import type {

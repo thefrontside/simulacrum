@@ -6,9 +6,9 @@ import type {
 import type { SimulationRoute } from "../store/schema.ts";
 import type { OpenApiDocument, PartialDocument } from "./document.ts";
 import type { OpenApiStartupGenerateTypesOptions } from "./generate.ts";
-import type { ParsedRequestData } from "./index.ts";
+import type { ParsedRequestData } from "./validation.ts";
 import type { OpenApiUnhandledResponsePreference } from "./mock.ts";
-import type { OpenApiFormatValidators } from "./schema.ts";
+import type { OpenApiFormatValidators } from "./schema/convert.ts";
 import type { OpenApiOperationId, OpenApiRequestFor, OpenApiResponseFor } from "./static-types.ts";
 
 export type OpenApiConfig<Store> = {

@@ -1,5 +1,5 @@
 import type { Request as ExpressRequest, Response as ExpressResponse } from "express";
-import type { createOperationValidators, RawRequestData } from "./index.ts";
+import type { createOperationValidators, RawRequestData } from "./validation.ts";
 import { normalizeOpenApiPath, type Operation } from "./parser.ts";
 import { selectResponse, selectResponseContent } from "./response.ts";
 
@@ -32,7 +32,7 @@ export function wrapOpenApiResponse(
   const ensureContentType = () => {
     if (res.get("content-type")) return;
     const selected = selectResponse(operation, res.statusCode);
-    const mediaType = selectResponseContent(selected?.response)?.mediaType;
+    const mediaType = selectResponseContent(selected)?.mediaType;
     if (mediaType) res.set("Content-Type", mediaType);
   };
 

@@ -1,9 +1,9 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
-import { createOpenApiRefResolver } from "../src/openapi/parser.ts";
-import { openApiSchemaToZod } from "../src/openapi/schema.ts";
-import { schemaKeywordDisposition } from "../src/openapi/schema-keywords.ts";
+import { createOpenApiRefResolver } from "../src/openapi/references.ts";
+import { openApiSchemaToZod } from "../src/openapi/schema/convert.ts";
+import { schemaKeywordDisposition } from "../src/openapi/schema/keywords.ts";
 
 const thenKeyword = ["th", "en"].join("");
 const formatFixtureDirectory = new URL("./fixtures/openapi-format-parity/", import.meta.url);

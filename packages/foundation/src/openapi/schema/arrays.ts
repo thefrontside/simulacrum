@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { SchemaEvaluation } from "./schema-unevaluated.ts";
+import type { SchemaEvaluation } from "./unevaluated.ts";
 
 type ZodTypeAny = z.ZodType;
 type ConvertSchema = (schema: unknown) => ZodTypeAny;
