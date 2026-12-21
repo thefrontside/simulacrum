@@ -1,23 +1,22 @@
 import type { SimulationLog, SimulationRoute } from "./store/schema.ts";
 
+export const simulationPage = "/_simulation";
+export const simulationInfoPage = `${simulationPage}/info`;
+export const simulationStatePage = `${simulationPage}/state`;
+
 const responseSubmit = (routeId: string, response: number) => /* HTML */ `<form
-  action="/_simulation"
+  action="${simulationPage}"
   method="post"
 >
   <input type="submit" name="${routeId}" value="${response}" />
 </form>`;
 const routeToId = (route: SimulationRoute) => `${route.method.toLowerCase()}:${route.url}`;
-export function routeDetailUrl(base: string, method: string, routePath: string): string {
+export function routeDetailUrl(method: string, routePath: string): string {
   const suffix = routePath.replace(/^\//, "").split("/").map(encodeURIComponent).join("/");
-  return `${base.replace(/\/$/, "")}/${method.toUpperCase()}/${suffix}`;
+  return `${simulationPage}/${method.toUpperCase()}/${suffix}`;
 }
 
-export const generateRoutesHTML = (
-  routes: SimulationRoute[],
-  logs: SimulationLog[],
-  infoUrl: string,
-  routeDetailsPage: string,
-) => {
+export const generateRoutesHTML = (routes: SimulationRoute[], logs: SimulationLog[]) => {
   return /* HTML */ `<!DOCTYPE html>
     <html>
       <head>
@@ -70,7 +69,11 @@ export const generateRoutesHTML = (
       <body>
         <main class="my-12">
           <h1>Simulation</h1>
-          <p>Machine-readable simulator information: <a href="${infoUrl}">${infoUrl}</a></p>
+          <nav aria-label="Simulator data">
+            <a href="${simulationInfoPage}">Route inventory (JSON)</a>
+            ·
+            <a href="${simulationStatePage}">State snapshot (JSON)</a>
+          </nav>
           <h2>Routes</h2>
           <div class="routes">
             <span>Method</span>
@@ -86,7 +89,7 @@ export const generateRoutesHTML = (
                     route.url
                   }>${route.url}</a><span>code ${route.defaultCode}</span><span>${
                     route.calls
-                  } calls</span><a href="${routeDetailUrl(routeDetailsPage, route.method, route.url)}">Inspect</a><div class="route-actions">${route.responses
+                  } calls</span><a href="${routeDetailUrl(route.method, route.url)}">Inspect</a><div class="route-actions">${route.responses
                     .map((response) => responseSubmit(routeToId(route), response))
                     .join("")}</div>`,
               )

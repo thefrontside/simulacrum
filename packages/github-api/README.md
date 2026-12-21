@@ -28,7 +28,7 @@ const app = new App({
 
 REST operations without custom handlers generate mock responses from the bundled GitHub OpenAPI schema by default. Call `simulation({ responseForUnhandledRoutes: "examples" })` to prefer validated GitHub examples and generate a response when no valid example is available.
 
-For a list of all handled routes and a simple logger while running the simulator, visit the `/_simulation` route in your browser.
+For a list of handled routes and recent requests, visit `/simulation`.
 
 ## API
 

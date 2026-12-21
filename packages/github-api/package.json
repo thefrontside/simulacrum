@@ -57,7 +57,7 @@
     "lint": "oxlint",
     "prepack": "pnpm run generate && pnpm run build",
     "start": "node --experimental-transform-types --watch ./example/start.ts",
-    "start:bin": "node ./bin/start.js",
+    "start:bin": "node ./bin/start.mjs",
     "sync:schema:rest": "node --experimental-transform-types ./sync.ts",
     "test": "vitest run",
     "test:watch": "vitest watch",

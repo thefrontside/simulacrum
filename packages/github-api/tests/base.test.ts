@@ -31,15 +31,18 @@ describe.sequential("GET user endpoints", () => {
     await server.ensureClose();
   });
 
-  it("serves extended routes and advertises the helper page", async () => {
+  it("serves extended routes and shows the dashboard at both paths", async () => {
     let res: Response = await fetch(`${url}/hello-world`);
     expect(res.ok).toBe(true);
     expect(res.headers.get("link")).toContain("</_simulation/info>");
-    const dashboard = await fetch(`${url}/_simulation`);
-    expect(dashboard.status).toBe(200);
-    const html = await dashboard.text();
-    expect(html).toContain("/_simulation/info");
-    expect(html).toContain('href="/_simulation/GET/login/oauth/authorize"');
+    for (const path of ["/_simulation", "/simulation"]) {
+      const dashboard = await fetch(url + path, { redirect: "manual" });
+      expect(dashboard.status).toBe(200);
+      const html = await dashboard.text();
+      expect(html).toContain("/_simulation/info");
+      expect(html).toContain('href="/_simulation/GET/login/oauth/authorize"');
+    }
+    expect((await fetch(`${url}/simulation/info`)).status).toBe(404);
   });
 
   it("generates automatic responses by default and can prefer bundled examples", async () => {

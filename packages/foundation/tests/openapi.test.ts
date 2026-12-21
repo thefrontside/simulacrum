@@ -754,13 +754,13 @@ describe("OpenAPI request and schema support", () => {
     expect((mock as any).id).toBeGreaterThanOrEqual(10);
   });
 
-  test("only warns about missing responses for OpenAPI 3.0 operations", async () => {
+  test("only warns about missing responses for OpenAPI 3.0 operations", () => {
     const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       const paths = { "/items": { get: { operationId: "list" } } };
-      await parseOpenApiSpec({ openapi: "3.1.0", paths });
+      parseOpenApiSpec({ openapi: "3.1.0", paths });
       expect(warning).not.toHaveBeenCalled();
-      await parseOpenApiSpec({ openapi: "3.0.3", paths });
+      parseOpenApiSpec({ openapi: "3.0.3", paths });
       expect(warning).toHaveBeenCalledExactlyOnceWith(
         expect.stringContaining("GET /items is missing responses"),
       );
@@ -769,7 +769,7 @@ describe("OpenAPI request and schema support", () => {
     }
   });
 
-  test("parses OAS 3.1 documents and coerces parameter values", async () => {
+  test("parses OAS 3.1 documents and coerces parameter values", () => {
     const document = {
       openapi: "3.1.0",
       info: { title: "3.1 API", version: "1.0.0" },
@@ -790,7 +790,7 @@ describe("OpenAPI request and schema support", () => {
       },
     };
 
-    const parsed = await parseOpenApiSpec(document);
+    const parsed = parseOpenApiSpec(document);
     const operation = parsed.routes.get("get:/items/:id")?.operation;
     expect(operation?.operationId).toBe("getItem");
 
@@ -1023,7 +1023,7 @@ describe("OpenAPI request and schema support", () => {
     expect(int64.safeParse(2 ** 63).success).toBe(false);
   });
 
-  test("resolves chained objects, overrides inherited parameters and decodes wire styles", async () => {
+  test("resolves chained objects, overrides inherited parameters and decodes wire styles", () => {
     const numbers = { type: "array", items: { type: "integer" } };
     const document = {
       components: {
@@ -1061,7 +1061,7 @@ describe("OpenAPI request and schema support", () => {
         },
       },
     };
-    const { routes } = await parseOpenApiSpec(document);
+    const { routes } = parseOpenApiSpec(document);
     const operation = routes.get("get:/example/:x/:y")!.operation;
     expect(operation.parameters).toHaveLength(4);
     expect(operation.responses[200]).toEqual({ description: "ok" });
@@ -1896,8 +1896,8 @@ describe("OpenAPI request and schema support", () => {
     }
   });
 
-  test("indexes routes without resolving unrelated external references", async () => {
-    const parsed = await parseOpenApiSpec({
+  test("indexes routes without resolving unrelated external references", () => {
+    const parsed = parseOpenApiSpec({
       openapi: "3.1.0",
       info: { title: "Lazy API", version: "1.0.0" },
       paths: {
@@ -1922,8 +1922,8 @@ describe("OpenAPI request and schema support", () => {
     expect(parsed.routes.has("get:/health")).toBe(true);
   });
 
-  test("resolves component references only for the selected route", async () => {
-    const parsed = await parseOpenApiSpec({
+  test("resolves component references only for the selected route", () => {
+    const parsed = parseOpenApiSpec({
       openapi: "3.1.0",
       info: { title: "References API", version: "1.0.0" },
       components: {
@@ -1962,8 +1962,8 @@ describe("OpenAPI request and schema support", () => {
     if (result?.success) expect(result.data.params.id).toBe(42);
   });
 
-  test("reports broken request contracts on the affected operations", async () => {
-    const { routes } = await parseOpenApiSpec({
+  test("reports broken request contracts on the affected operations", () => {
+    const { routes } = parseOpenApiSpec({
       openapi: "3.2.0",
       paths: {
         "/body": { post: { requestBody: { $ref: "#/components/requestBodies/Missing" } } },

@@ -82,7 +82,6 @@ function validateQuerystring(
 
 export interface ParsedOpenApiSpec {
   version: OpenApiVersion;
-  document: OpenApiDocument;
   routes: Map<string, RouteInfo>;
 }
 
@@ -119,10 +118,10 @@ export interface RouteInfo {
   operation: Operation;
 }
 
-export async function parseOpenApiSpec(
+export function parseOpenApiSpec(
   document: OpenApiDocument | Record<string, any>,
   apiRoot: string = "/",
-): Promise<ParsedOpenApiSpec> {
+): ParsedOpenApiSpec {
   // Route registration should not validate or dereference an entire document.
   // Schemas are resolved by the route that uses them, on first request.
   const source = document as OpenApiDocument;
@@ -142,7 +141,7 @@ export async function parseOpenApiSpec(
   const routes = new Map<string, RouteInfo>();
 
   if (!source.paths || typeof source.paths !== "object") {
-    return { document: source, version, routes };
+    return { version, routes };
   }
 
   const root = apiRoot.replace(/\/+$/, "");
@@ -232,7 +231,7 @@ export async function parseOpenApiSpec(
     }
   }
 
-  return { document: source, version, routes };
+  return { version, routes };
 }
 
 export function normalizeOpenApiPath(path: string): string {

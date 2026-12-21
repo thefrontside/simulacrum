@@ -257,16 +257,16 @@ test("dispatches 3.2 methods and exposes the operation, tags and original docume
   expect(await getJson("/_simulation/specs/openapi-1")).toEqual(document32);
 });
 
-test("keeps version-specific keywords local to each document", async () => {
+test("keeps version-specific keywords local to each document", () => {
   const paths = {
     "/version": { query: {}, additionalOperations: { REPORT: {} } },
   };
   for (const openapi of ["3.0.3", "3.1.0"]) {
-    expect((await parseOpenApiSpec({ openapi, paths })).routes.size).toBe(0);
+    expect(parseOpenApiSpec({ openapi, paths }).routes.size).toBe(0);
   }
   for (const openapi of versions) {
     const schema = { type: "integer", nullable: true, minimum: 1, exclusiveMinimum: true };
-    const { routes } = await parseOpenApiSpec({
+    const { routes } = parseOpenApiSpec({
       openapi,
       paths: { "/limit": { post: { requestBody: body(schema), responses: {} } } },
     });
@@ -295,10 +295,10 @@ test("keeps version-specific keywords local to each document", async () => {
   ).toThrow(/separate openapi entries/);
 });
 
-test("warns for unsupported case-sensitive methods and diagnoses conflicting parameters", async () => {
+test("warns for unsupported case-sensitive methods and rejects misplaced fixed methods", () => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   try {
-    const spec = await parseOpenApiSpec({
+    const spec = parseOpenApiSpec({
       openapi: "3.2.0",
       paths: {
         "/items": { additionalOperations: { report: {}, Get: {}, CustomVerb: {}, REPORT: {} } },
@@ -312,27 +312,42 @@ test("warns for unsupported case-sensitive methods and diagnoses conflicting par
   } finally {
     warn.mockRestore();
   }
-  await expect(
-    parseOpenApiSpec({
-      openapi: "3.2.0",
-      paths: {
-        "/items": {
-          parameters: [{ in: "query", name: "id", schema: integer }],
-          get: { parameters: [{ name: "all", in: "querystring", content: jsonContent }] },
-        },
-      },
-      components: document32.components,
-    }),
-  ).rejects.toThrow(/GET \/items.*querystring.*query/);
-  await expect(
+  expect(() =>
     parseOpenApiSpec({
       openapi: "3.2.0",
       paths: { "/items": { additionalOperations: { GET: {} } } },
     }),
-  ).rejects.toThrow(/must declare GET using the fixed operation field/);
+  ).toThrow(/must declare GET using the fixed operation field/);
 });
 
-test("rejects duplicate querystring declarations while allowing operation overrides", async () => {
+test("rejects conflicting query parameters during listen", async ({ onTestFinished }) => {
+  const simulator = createFoundationSimulationServer({
+    openapi: [
+      {
+        document: {
+          openapi: "3.2.0",
+          info,
+          paths: {
+            "/items": {
+              parameters: [{ in: "query", name: "id", schema: integer }],
+              get: { parameters: [{ name: "all", in: "querystring", content: jsonContent }] },
+            },
+          },
+          components: document32.components,
+        },
+        handlers: () => ({}),
+      },
+    ],
+  })();
+  const listening = simulator.listen(0);
+  onTestFinished(async () => {
+    const server = await listening.catch(() => undefined);
+    await server?.ensureClose();
+  });
+  await expect(listening).rejects.toThrow(/GET \/items.*querystring.*query/);
+});
+
+test("rejects duplicate querystring declarations while allowing operation overrides", () => {
   const parameter = { in: "querystring", name: "all", content: body(integer).content };
   const document = (path: Record<string, unknown>) => ({
     openapi: "3.2.0",
@@ -342,11 +357,9 @@ test("rejects duplicate querystring declarations while allowing operation overri
     { parameters: [parameter, parameter], get: {} },
     { get: { parameters: [parameter, parameter] } },
   ]) {
-    await expect(parseOpenApiSpec(document(path))).rejects.toThrow(
-      /duplicate querystring parameter 'all'/,
-    );
+    expect(() => parseOpenApiSpec(document(path))).toThrow(/duplicate querystring parameter 'all'/);
   }
-  const spec = await parseOpenApiSpec(
+  const spec = parseOpenApiSpec(
     document({
       parameters: [parameter],
       get: { parameters: [{ ...parameter, required: true }] },

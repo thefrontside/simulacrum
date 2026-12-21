@@ -115,13 +115,9 @@ schema. The CLI and config schema use the same field validators, and Router infe
 
 Pass a port number that may be used instead of the default, `9000`.
 
-### `simulationInfoPage`
+### `simulationContextPage`
 
-The path for the machine-readable simulator route inventory. It defaults to `/_simulation/info` when the dashboard is at `/`, or to `<simulationContextPage>/info` when a custom dashboard path is configured. API responses link to this path with a `Link` header.
-
-### `simulationRoutesPage`
-
-The base path for route details and source OpenAPI documents. It defaults to `/_simulation` when the dashboard is at `/`, or to the configured dashboard path otherwise. The inventory links each route to `<simulationRoutesPage>/<METHOD>/<route-path>`.
+An additional URL for the HTML dashboard. It defaults to `/`. The dashboard and its JSON and WebSocket endpoints are available under `/_simulation`.
 
 ### `routeContracts`
 

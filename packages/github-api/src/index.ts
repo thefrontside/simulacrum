@@ -80,7 +80,7 @@ export const simulation = <RestDocument = unknown>(
     port: args.port ?? 3300,
     ...(args.protocol !== undefined && { protocol: args.protocol }),
     ...(args.delayResponses !== undefined && { delayResponses: args.delayResponses }),
-    simulationContextPage: "/_simulation",
+    simulationContextPage: "/simulation",
     extendStore: extendStoreConfig,
     extendRouter: extendRouter(args?.extend?.extendRouter),
     openapi: openapi(
