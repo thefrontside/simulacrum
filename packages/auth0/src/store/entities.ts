@@ -52,8 +52,18 @@ export const defaultUser = auth0UserSchema.parse({
   email: "default@example.com",
 });
 
+// an OAuth client, holding whatever metadata it registered with (RFC 7591)
+export const auth0ClientSchema = z.looseObject({
+  client_id: z.string(),
+  client_secret: z.string().optional(),
+  client_name: z.string().optional(),
+  redirect_uris: z.array(z.string()).optional(),
+});
+export type Auth0Client = z.infer<typeof auth0ClientSchema>;
+
 export const auth0InitialStoreSchema = z.object({
   users: z.array(auth0UserSchema),
+  clients: z.array(auth0ClientSchema).default([]),
 });
 // a login on the hosted page, from /authorize to the callback
 export type LoginTransaction = {
@@ -100,6 +110,7 @@ export const convertInitialStateToStoreState = (initialState: Auth0InitialStore 
   if (!initialState) return undefined;
   const storeObject = {
     users: convertToObj(initialState.users as Auth0Store["users"], "id"),
+    clients: convertToObj(initialState.clients ?? [], "client_id"),
   };
 
   return storeObject;

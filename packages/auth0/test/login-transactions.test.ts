@@ -1,6 +1,7 @@
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { decodeJwt } from "jose";
 import Keygrip from "keygrip";
+import { encode } from "base64-url";
 import type { FoundationSimulatorListening } from "@simulacrum/foundation-simulator";
 import { simulation } from "../src/index.ts";
 
@@ -157,6 +158,29 @@ describe("login transactions", () => {
     expect(res.status).toBe(200);
   });
 
+  it.each([
+    ["for a user the store doesn't have", encode(JSON.stringify({ user: { id: "auth0|gone" } }))],
+    ["the simulator didn't issue", "made-up"],
+  ])("refuses a refresh token %s", async (_, refresh_token) => {
+    let res = await token({ grant_type: "refresh_token", refresh_token });
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({
+      error: "invalid_grant",
+      error_description: "Unknown or invalid refresh token.",
+    });
+  });
+
+  it("requires a refresh token to refresh", async () => {
+    let res = await token({ grant_type: "refresh_token" });
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: "invalid_request",
+      error_description: "Missing required parameter: refresh_token",
+    });
+  });
+
   it("issues a code a silent login can exchange", async () => {
     let res = await fetch(
       `${auth0Url}/authorize?${new URLSearchParams({
@@ -168,10 +192,13 @@ describe("login transactions", () => {
       })}`,
       { headers: { cookie: sessionCookie({ username: person.email }) } },
     );
-    let code = /"code":"([^"]+)"/.exec(await res.text())?.[1] ?? "";
+    let html = await res.text();
+    let code = /"code":"([^"]+)"/.exec(html)?.[1] ?? "";
 
     let exchange = await token({ grant_type: "authorization_code", code });
 
+    // RFC 9207: every authorization response names the issuer, as discovery advertises
+    expect(html).toContain(`"iss":"${auth0Url}/"`);
     expect(exchange.status).toBe(200);
     let { id_token } = (await exchange.json()) as Record<string, string>;
     expect(decodeJwt(id_token)).toMatchObject({ sub: person.id, nonce: "n" });

@@ -4,7 +4,12 @@ import type { Auth0Configuration, QueryParams, ResponseModes } from "../types.ts
 import { createLoginRedirectHandler } from "./login-redirect.ts";
 import { createWebMessageHandler } from "./web-message.ts";
 import { loginView } from "../views/login.ts";
-import { AccessDeniedError, InvalidGrantError, createTokens } from "./oauth-handlers.ts";
+import {
+  AccessDeniedError,
+  InvalidGrantError,
+  InvalidRequestError,
+  createTokens,
+} from "./oauth-handlers.ts";
 import { createActionsRunner } from "../actions/actions-runner.ts";
 import { assert } from "assert-ts";
 import { stringify } from "querystring";
@@ -12,6 +17,7 @@ import { userNamePasswordForm } from "../views/username-password.ts";
 import { decodeJwt as decodeToken } from "jose";
 import { createPersonQuery, firstString } from "./utils.ts";
 import { findTransaction, issueCode, recordLogin } from "../auth/login-transactions.ts";
+import { epochTime } from "../auth/date.ts";
 import { faker } from "@faker-js/faker";
 import { auth0UserSchema } from "../store/entities.ts";
 
@@ -23,6 +29,7 @@ export type Routes =
   | "/dbconnections/signup"
   | "/login/callback"
   | "/oauth/token"
+  | "/oidc/register"
   | "/v2/logout"
   | "/userinfo"
   | "/passwordless/start";
@@ -39,6 +46,15 @@ const createLogger = (debug: boolean) => ({
   },
 });
 
+// a client authenticating with client_secret_basic names itself in the Authorization header
+const basicAuthClientID = (req: Request): string | undefined => {
+  let credentials = /^basic (\S+)$/i.exec(req.get("authorization") ?? "")?.[1];
+  if (!credentials) return undefined;
+  let [id] = Buffer.from(credentials, "base64").toString().split(":");
+  // form-encoded before Base64 (RFC 6749 §2.3.1), so a "+" is a space
+  return id ? decodeURIComponent(id.replace(/\+/g, " ")) : undefined;
+};
+
 export const createAuth0Handlers = (
   simulationStore: ExtendedSimulationStore,
   serviceURL: (request: Request) => string,
@@ -51,7 +67,7 @@ export const createAuth0Handlers = (
 
   let authorizeHandlers: Record<ResponseModes, RequestHandler> = {
     query: createLoginRedirectHandler(options, simulationStore),
-    web_message: createWebMessageHandler(simulationStore),
+    web_message: createWebMessageHandler(simulationStore, serviceURL),
   };
 
   let logger = createLogger(debug);
@@ -86,6 +102,28 @@ export const createAuth0Handlers = (
         ["query", "web_message"].includes(responseMode),
         `unknown response_mode ${responseMode}`,
       );
+
+      // RFC 7636 §4.4.1: a code challenge method the server doesn't support is an invalid_request
+      let challengeMethod = firstString(req.query.code_challenge_method);
+      if (
+        req.query.code_challenge &&
+        challengeMethod &&
+        !["S256", "plain"].includes(challengeMethod)
+      ) {
+        let error = {
+          error: "invalid_request",
+          error_description: `unsupported code_challenge_method ${challengeMethod}`,
+        };
+        let redirectUri = firstString(req.query.redirect_uri);
+        if (!redirectUri) {
+          res.status(400).json(error);
+          return;
+        }
+        let state = firstString(req.query.state);
+        let qs = stringify({ ...error, ...(state && { state }), iss: serviceURL(req) });
+        res.redirect(302, `${redirectUri}?${qs}`);
+        return;
+      }
 
       let handler = authorizeHandlers[responseMode];
 
@@ -253,7 +291,14 @@ export const createAuth0Handlers = (
       let code = issueCode(simulationStore, { username, nonce, authorizeQuery });
 
       let { state: _, nonce: __, ...rest } = wctx;
-      let qs = stringify({ ...rest, code, ...(state && { state }), ...(nonce && { nonce }) });
+      let qs = stringify({
+        ...rest,
+        code,
+        ...(state && { state }),
+        ...(nonce && { nonce }),
+        // RFC 9207: the issuer, so that a client can tell which server answered
+        iss: serviceURL(req),
+      });
 
       let routerUrl = `${redirect_uri}?${qs}`;
 
@@ -265,8 +310,8 @@ export const createAuth0Handlers = (
       try {
         let iss = serviceURL(req);
 
-        let responseClientID: string = (req?.body?.client_id as string) ?? clientID;
-        let responseAudience: string = (req?.body?.audience as string) ?? audience;
+        let responseClientID: string =
+          firstString(req?.body?.client_id) ?? basicAuthClientID(req) ?? clientID;
 
         assert(!!responseClientID, "500::no clientID in options or request body");
 
@@ -275,7 +320,7 @@ export const createAuth0Handlers = (
           body: req.body,
           iss,
           clientID: responseClientID,
-          audience: responseAudience,
+          defaultAudience: audience,
           rulesDirectory,
           actionsRunner,
           request: {
@@ -300,10 +345,44 @@ export const createAuth0Handlers = (
           // Auth0 answers 403 here, not RFC 6749's 400:
           // https://community.auth0.com/t/authorisation-code-flow-error-403/73029
           res.status(403).json({ error: "invalid_grant", error_description: error.message });
+        } else if (error instanceof InvalidRequestError) {
+          res.status(400).json({ error: "invalid_request", error_description: error.message });
         } else {
           next(error);
         }
       }
+    },
+
+    // RFC 7591 dynamic client registration, which Auth0 serves here. The client is kept in the store
+    // for tests to look up, though /authorize and /oauth/token accept any client ID
+    ["/oidc/register"]: function (req, res) {
+      let metadata: Record<string, unknown> = req.body ?? {};
+      let redirectUris = metadata.redirect_uris;
+      if (
+        !Array.isArray(redirectUris) ||
+        redirectUris.length === 0 ||
+        !redirectUris.every((uri) => typeof uri === "string")
+      ) {
+        res.status(400).json({
+          error: "invalid_redirect_uri",
+          error_description: "redirect_uris must list at least one URI",
+        });
+        return;
+      }
+      let authMethod = firstString(metadata.token_endpoint_auth_method) ?? "client_secret_basic";
+      let client = {
+        ...metadata,
+        client_id: faker.string.alphanumeric(32),
+        client_id_issued_at: epochTime(),
+        token_endpoint_auth_method: authMethod,
+        ...(authMethod !== "none" && {
+          client_secret: faker.string.alphanumeric(64),
+          client_secret_expires_at: 0,
+        }),
+      };
+      let { store, schema, actions } = simulationStore;
+      store.dispatch(actions.batchUpdater([schema.clients.add({ [client.client_id]: client })]));
+      res.status(201).json(client);
     },
 
     ["/v2/logout"]: function (req, res) {

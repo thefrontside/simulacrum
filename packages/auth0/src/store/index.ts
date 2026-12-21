@@ -15,6 +15,7 @@ import type {
 import {
   convertInitialStateToStoreState,
   defaultUser,
+  type Auth0Client,
   type Auth0User,
   type AuthorizationCode,
   type LoginTransaction,
@@ -30,6 +31,7 @@ export type ExtendedSchema = ({ slice }: ExtendSimulationSchema) => {
     n: string,
   ) => TableOutput<AuthorizationCode, AnyState, AuthorizationCode | undefined>;
   users: (n: string) => TableOutput<Auth0User, AnyState, Auth0User | undefined>;
+  clients: (n: string) => TableOutput<Auth0Client, AnyState, Auth0Client | undefined>;
   passwordTickets: (n: string) => TableOutput<PasswordTicket, AnyState, PasswordTicket | undefined>;
 };
 type ExtendActions = typeof inputActions;
@@ -50,6 +52,7 @@ const inputSchema =
       transactions: slice.table<LoginTransaction>(),
       authorizationCodes: slice.table<AuthorizationCode>(),
       passwordTickets: slice.table<PasswordTicket>(),
+      clients: slice.table<Auth0Client>({ initialState: storeInitialState?.clients ?? {} }),
       users: slice.table<Auth0User>(
         !storeInitialState
           ? {
