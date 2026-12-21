@@ -1,10 +1,6 @@
 import express from "express";
 import cors from "cors";
-import type {
-  Request as ExpressRequest,
-  Response as ExpressResponse,
-  NextFunction as ExpressNextFunction,
-} from "express";
+import type { Request as ExpressRequest, NextFunction as ExpressNextFunction } from "express";
 import type { Server, IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
 import { fdir } from "fdir";
@@ -12,7 +8,6 @@ import fs from "node:fs";
 import { once } from "node:events";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import path from "node:path";
-import { defu } from "defu";
 import { z } from "zod";
 import {
   parseOpenApiSpec,
@@ -20,36 +15,23 @@ import {
   createMockResponseGenerator,
   createOperationValidators,
   selectResponse,
-  selectResponseContent,
   responseStatusCodes,
   defaultResponseStatus,
 } from "./openapi/index.ts";
-import type { GenerateOpenApiTypesOptions } from "./openapi/index.ts";
-import { checkTypeOutputPaths } from "./openapi/generate.ts";
-import type { OpenApiUnhandledResponsePreference } from "./openapi/mock.ts";
+import { mergeDocumentArray, type OpenApiDocument } from "./openapi/document.ts";
+import { normalizeOpenApiUrl, readOpenApiRequest, wrapOpenApiResponse } from "./openapi/express.ts";
+import {
+  checkTypeOutputPaths,
+  type GenerateTypesOptions,
+  type OpenApiStartupGenerateTypesOptions,
+} from "./openapi/generate.ts";
+import {
+  flattenHandlerObject,
+  isJsonHandlerResult,
+  type OpenApiConfig,
+} from "./openapi/handlers.ts";
+import type { Operation } from "./openapi/parser.ts";
 import { isJsonMediaType } from "./openapi/response.ts";
-import type { OpenApiFormatValidators } from "./openapi/schema.ts";
-import type { OpenApiDocument, Operation } from "./openapi/parser.ts";
-import { normalizeOpenApiPath } from "./openapi/parser.ts";
-import type { ParsedRequestData, RawRequestData } from "./openapi/index.ts";
-import type {
-  OpenApiOperationId,
-  OpenApiRequestFor,
-  OpenApiRequestForPath,
-  OpenApiResponseFor,
-  OpenApiResponseForPath,
-} from "./openapi/static-types.ts";
-export type {
-  OpenApiOperationForPath,
-  OpenApiRequestForPath,
-  OpenApiResponseBodyFor,
-  OpenApiResponseForPath,
-  OpenApiSchemaType,
-} from "./openapi/static-types.ts";
-export type { OpenApiFormatValidator, OpenApiFormatValidators } from "./openapi/schema.ts";
-export type { OpenApiUnhandledResponsePreference } from "./openapi/mock.ts";
-export type { OpenApi32Document, OpenApiVersion } from "./openapi/document.ts";
-export type { ParsedRequestData } from "./openapi/index.ts";
 import { isExpressMethod } from "./methods.ts";
 import { createSimulationStore } from "./store/index.ts";
 import type {
@@ -69,7 +51,6 @@ import type {
   ExtendSimulationSchema,
   SimulationRoute,
 } from "./store/schema.ts";
-import type { RecursivePartial } from "./store/types.ts";
 import { apiProxy } from "./middleware/proxy.ts";
 import { delayMiddleware } from "./middleware/delay.ts";
 import { generateRoutesHTML, routeDetailUrl } from "./routeTemplate.ts";
@@ -77,21 +58,21 @@ import { createAppServer } from "./server.ts";
 import { createDiagnosticEvents } from "./diagnostic-events.ts";
 import { sleep, type IdProp } from "starfx";
 export { foundationCLI, foundationCLIOptions, runFoundationCLI } from "./cli.ts";
+export type {
+  OpenApiDocument,
+  OpenApiDocument as Document,
+  OpenApiHandler,
+  OpenApiHandlersFor,
+  OpenApiStartupGenerateTypesOptions,
+  OpenApiUnhandledResponsePreference,
+  ParsedRequestData,
+  PartialDocument,
+  SimulationHandlers,
+} from "./openapi/index.ts";
 
 function isSimulationPath(pathname: string | undefined) {
   return /^\/_simulation(?:\/|$)/i.test(pathname ?? "");
 }
-
-export type OpenApiHandlerResponse<Body = unknown, Status extends number = number> = {
-  status: Status;
-  json: Body;
-};
-
-export type OpenApiHandlerReturn<Body = unknown, Status extends number = number> =
-  | void
-  | OpenApiHandlerResponse<Body, Status>
-  | ExpressResponse
-  | Promise<void | OpenApiHandlerResponse<Body, Status> | ExpressResponse>;
 
 export interface RouteContractResponse {
   description?: string;
@@ -111,72 +92,6 @@ type RouteDefinition = {
   openapi?: { operation: Operation; specId: string } | undefined;
 };
 
-export type OpenApiHandler<
-  Body = unknown,
-  Status extends number = number,
-  RequestData = ParsedRequestData,
-> = (
-  parsed: RequestData,
-  request: ExpressRequest,
-  response: ExpressResponse,
-  next: ExpressNextFunction,
-  routeMetadata: SimulationRoute,
-) => OpenApiHandlerReturn<Body, Status>;
-
-export type OpenApiHandlerFor<Document, OperationId extends PropertyKey> = (
-  parsed: OpenApiRequestFor<Document, OperationId>,
-  request: ExpressRequest,
-  response: ExpressResponse,
-  next: ExpressNextFunction,
-  routeMetadata: SimulationRoute,
-) => OpenApiHandlerReturnFor<Document, OperationId>;
-
-export type OpenApiHandlerForPath<
-  Document,
-  Path extends keyof DocumentPaths<Document>,
-  Method extends PropertyKey,
-> = (
-  parsed: OpenApiRequestForPath<Document, Path, Method>,
-  request: ExpressRequest,
-  response: ExpressResponse,
-  next: ExpressNextFunction,
-  routeMetadata: SimulationRoute,
-) => OpenApiHandlerReturnForPath<Document, Path, Method>;
-
-export type OpenApiHandlerReturnForPath<
-  Document,
-  Path extends keyof DocumentPaths<Document>,
-  Method extends PropertyKey,
-> =
-  | void
-  | ExpressResponse
-  | OpenApiResponseForPath<Document, Path, Method>
-  | Promise<void | ExpressResponse | OpenApiResponseForPath<Document, Path, Method>>;
-
-export type OpenApiHandlersFor<Document> = Partial<{
-  [OperationId in OpenApiOperationId<Document>]: OpenApiHandlerFor<Document, OperationId>;
-}>;
-
-type DocumentPaths<Document> = Document extends { paths: infer Paths extends object } ? Paths : {};
-
-export type OpenApiHandlerReturnFor<Document, OperationId extends PropertyKey> =
-  | void
-  | ExpressResponse
-  | OpenApiResponseFor<Document, OperationId>
-  | Promise<void | ExpressResponse | OpenApiResponseFor<Document, OperationId>>;
-
-// Keep the public handler map compatible with operation-specific request types.
-type SimulationHandlerFunctions = {
-  bivarianceHack(
-    parsed: ParsedRequestData,
-    request: ExpressRequest,
-    response: ExpressResponse,
-    next: ExpressNextFunction,
-    routeMetadata: SimulationRoute,
-  ): OpenApiHandlerReturn;
-}["bivarianceHack"];
-export type SimulationHandlers = Record<string, SimulationHandlerFunctions>;
-
 export type {
   ExtendSimulationActions,
   ExtendSimulationActionsInput,
@@ -190,7 +105,6 @@ export type {
   ExtendSimulationTaskInput,
   ExtendSimulationTasks,
   SimulationStore,
-  OpenApiDocument as Document,
 };
 
 export const convertObjToProp = <T extends { [k: string]: any }>(
@@ -206,8 +120,6 @@ export const convertObjToProp = <T extends { [k: string]: any }>(
   );
 
 export type { AnyState, TableOutput, IdProp } from "starfx";
-
-export type PartialDocument = RecursivePartial<OpenApiDocument>;
 
 // the return type after a server is listening, useful for
 // referring to the running server while testing
@@ -228,15 +140,6 @@ export type FoundationSimulatorWithTypeGeneration<ExtendedSimulationStore> =
   FoundationSimulator<ExtendedSimulationStore> & {
     generateTypes(options: GenerateTypesOptions): Promise<void>;
   };
-
-export type GenerateTypesOptions = Omit<GenerateOpenApiTypesOptions, "outputPath"> & {
-  outputPath: string | readonly string[];
-};
-
-export type OpenApiStartupGenerateTypesOptions = Pick<
-  GenerateOpenApiTypesOptions,
-  "outputPath" | "exportName"
->;
 
 const defaultSimulationPage = "/_simulation";
 
@@ -274,25 +177,14 @@ export function createFoundationSimulationServer<
   delayResponses?: number | { minimum: number; maximum: number };
   serveJsonFiles?: string;
   routeContracts?: Record<string, RouteContract>;
-  openapi?: {
-    document: OpenApiDocument | (OpenApiDocument | PartialDocument)[];
-    handlers: (
-      simulationStore: SimulationStore<
-        ExtendedSimulationSchema,
-        ExtendedSimulationActions,
-        ExtendedSimulationSelectors,
-        ExtendedSimulationTasks
-      >,
-    ) => HandlerEntries<SimulationHandlerFunctions>;
-    apiRoot?: string;
-    additionalOptions?: {
-      responseForUnhandledRoutes?: OpenApiUnhandledResponsePreference;
-      strictSchemas?: boolean;
-      formatValidators?: OpenApiFormatValidators;
-      readOnlyInRequests?: "ignore" | "reject";
-      generateTypes?: OpenApiStartupGenerateTypesOptions;
-    };
-  }[];
+  openapi?: OpenApiConfig<
+    SimulationStore<
+      ExtendedSimulationSchema,
+      ExtendedSimulationActions,
+      ExtendedSimulationSelectors,
+      ExtendedSimulationTasks
+    >
+  >[];
   extendStore?: ExtendStoreConfig<
     ExtendedSimulationSchema,
     ExtendedSimulationActions,
@@ -606,24 +498,7 @@ export function createFoundationSimulationServer<
                   req.url = matchedUrl;
                   next(error);
                 };
-                const queryStart = requestUrl.indexOf("?");
-                const rawRequest: RawRequestData = {
-                  params: Object.fromEntries(
-                    Object.entries(req.params).map(([name, value]) => [
-                      routeInfo.pathParameterAliases[name] ?? name,
-                      value,
-                    ]),
-                  ),
-                  query: req.query as Record<string, unknown>,
-                  rawQuery: queryStart === -1 ? "" : requestUrl.slice(queryStart + 1),
-                  headers: normalizeHeaders(req.headers),
-                  cookies: parseCookies(req.headers.cookie),
-                  body: req.body,
-                  bodyPresent:
-                    Number(req.headers["content-length"]) > 0 ||
-                    req.headers["transfer-encoding"] !== undefined,
-                  contentType: req.headers["content-type"],
-                };
+                const rawRequest = readOpenApiRequest(req, routeInfo.pathParameterAliases);
                 validators ??= createOperationValidators(operation, additionalOptions);
                 const validation = validators.parseRequest(rawRequest);
                 if (!validation.success) {
@@ -938,34 +813,6 @@ export function createFoundationSimulationServer<
   };
 }
 
-const mergeDocumentArray = (_documents: (OpenApiDocument | PartialDocument)[]): OpenApiDocument => {
-  const versions = new Set(
-    _documents.map((doc) => doc.openapi?.split(".").slice(0, 2).join(".")).filter(Boolean),
-  );
-  if (versions.size > 1)
-    throw new Error("Use separate openapi entries for different OpenAPI versions");
-  const document = defu({}, ..._documents);
-  return document as OpenApiDocument;
-};
-
-type HandlerEntries<Handler> = { [name: string]: Handler | HandlerEntries<Handler> };
-
-function flattenHandlerObject<Handler>(
-  entries: HandlerEntries<Handler>,
-  prefix?: string,
-): Record<string, Handler> {
-  const result: Record<string, Handler> = Object.create(null);
-  for (const [key, handler] of Object.entries(entries)) {
-    const name = prefix ? `${prefix}/${key}` : key;
-    if (typeof handler === "function") {
-      result[name] = handler;
-    } else {
-      Object.assign(result, flattenHandlerObject(handler as HandlerEntries<Handler>, name));
-    }
-  }
-  return result;
-}
-
 function normalizeRouteId(routeId: string): string {
   const separator = routeId.indexOf(":");
   if (separator < 0) return routeId.toLowerCase();
@@ -1030,121 +877,6 @@ function toJsonSchema(schema: z.ZodType, io: "input" | "output") {
         error instanceof Error ? error.message : "Unable to convert schema to JSON Schema",
     };
   }
-}
-
-function normalizeOpenApiUrl(url: string): string {
-  const queryStart = url.indexOf("?");
-  const pathname = queryStart < 0 ? url : url.slice(0, queryStart);
-  const query = queryStart < 0 ? "" : url.slice(queryStart);
-  return normalizeOpenApiPath(pathname) + query;
-}
-
-function wrapOpenApiResponse(
-  res: ExpressResponse,
-  options: {
-    operation: Operation;
-    validateResponse: ReturnType<typeof createOperationValidators>["validateResponse"];
-    method: string;
-    verbose: boolean | undefined;
-  },
-): () => void {
-  const { operation, validateResponse, method, verbose } = options;
-  const originalSend = res.send;
-  const originalEnd = res.end;
-  let restored = false;
-  const restore = () => {
-    if (restored) return;
-    restored = true;
-    res.send = originalSend;
-    res.end = originalEnd;
-  };
-  const ensureContentType = () => {
-    if (res.get("content-type")) return;
-    const selected = selectResponse(operation, res.statusCode);
-    const mediaType = selectResponseContent(selected?.response)?.mediaType;
-    if (mediaType) res.set("Content-Type", mediaType);
-  };
-
-  res.send = (body: unknown) => {
-    ensureContentType();
-    return originalSend.call(res, body);
-  };
-  res.end = ((chunk?: unknown, encoding?: BufferEncoding | (() => void), callback?: () => void) => {
-    if (!res.headersSent && method !== "HEAD" && ![204, 205, 304].includes(res.statusCode)) {
-      ensureContentType();
-      const result = validateResponse(
-        typeof chunk === "string" && typeof encoding === "string"
-          ? Buffer.from(chunk, encoding)
-          : typeof chunk === "function"
-            ? undefined
-            : chunk,
-        res.statusCode,
-        res.get("content-type"),
-      );
-      if (!result.success) {
-        if (verbose) console.dir({ errors: result.errors, operation }, { depth: 10 });
-        const status = res.statusCode;
-        restore();
-        res.removeHeader("ETag");
-        res.removeHeader("Content-Length");
-        res.removeHeader("Content-Encoding");
-        const done =
-          typeof chunk === "function"
-            ? chunk
-            : typeof encoding === "function"
-              ? encoding
-              : callback;
-        if (done) res.once("finish", () => done.call(res));
-        return res
-          .status(502)
-          .type("application/json")
-          .json({
-            status: 502,
-            err: result.errors,
-            response: { status, json: chunk },
-            operation,
-          });
-      }
-    }
-    return Reflect.apply(originalEnd, res, [chunk, encoding, callback]);
-  }) as ExpressResponse["end"];
-
-  return restore;
-}
-
-function isJsonHandlerResult(value: unknown): value is { status: number; json: unknown } {
-  return Boolean(
-    value &&
-    typeof value === "object" &&
-    "status" in value &&
-    typeof value.status === "number" &&
-    "json" in value,
-  );
-}
-
-function normalizeHeaders(headers: ExpressRequest["headers"]): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]),
-  );
-}
-
-function parseCookies(header: string | undefined): Record<string, unknown> {
-  if (!header) return {};
-  return Object.fromEntries(
-    header.split(";").flatMap((part) => {
-      const separator = part.indexOf("=");
-      if (separator < 0) return [];
-      const name = part.slice(0, separator).trim();
-      const value = part.slice(separator + 1).trim();
-      if (!name) return [];
-      try {
-        return [[name, decodeURIComponent(value)] as const];
-      } catch {
-        // Keep malformed cookie values opaque rather than failing unrelated routes.
-        return [[name, value] as const];
-      }
-    }),
-  );
 }
 
 /**

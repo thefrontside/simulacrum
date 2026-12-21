@@ -137,7 +137,9 @@ The simulator supports OpenAPI 3.0.x, 3.1.x, and 3.2.x documents for routing, mo
 
 Use separate `openapi` entries with their own `apiRoot` to serve multiple versions together. An array in one entry’s `document` merges fragments of a single specification. OpenAPI 3.0 uses `nullable` and boolean exclusive bounds. For 3.1 and 3.2, include `"null"` in the allowed types and use numeric exclusive bounds.
 
-For OpenAPI 3.2, use `as const satisfies OpenApi32Document` to check a TypeScript document while preserving literal types for handler inference.
+Use `as const satisfies OpenApiDocument` to check a TypeScript document while preserving literal types for handler inference.
+
+OpenAPI 3.2 documents can use the following features.
 
 - Declare `QUERY` with the `query` field. Use `additionalOperations` for methods such as `REPORT`. The simulator warns at startup and skips methods the current Node HTTP server cannot route.
 - A parameter with `in: "querystring"` consumes the entire query string. For a parameter named `filters`, the handler receives the decoded value in `parsed.query.filters`. Declare one media type in `content`, such as `application/x-www-form-urlencoded` or `application/json`. For JSON, percent-encode the entire JSON value. Combining this parameter with individual query parameters fails at startup.

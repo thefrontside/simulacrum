@@ -1,3 +1,5 @@
+import { defu } from "defu";
+import type { RecursivePartial } from "../store/types.ts";
 import type { OpenAPIV3, OpenAPIV3_1 as V31 } from "openapi-types";
 
 // openapi-types stops at 3.1. Extend the objects whose shape changes for 3.2.
@@ -67,7 +69,7 @@ type Components = Omit<
   mediaTypes?: Content;
 };
 
-export type OpenApi32Document = Omit<
+type OpenApi32Document = Omit<
   V31.Document,
   "openapi" | "paths" | "components" | "tags" | "servers" | "webhooks"
 > & {
@@ -82,3 +84,17 @@ export type OpenApi32Document = Omit<
 
 export type OpenApiDocument = OpenAPIV3.Document | V31.Document | OpenApi32Document;
 export type OpenApiVersion = "3.0" | "3.1" | "3.2";
+
+export type PartialDocument = RecursivePartial<OpenApiDocument>;
+
+export function mergeDocumentArray(
+  documents: (OpenApiDocument | PartialDocument)[],
+): OpenApiDocument {
+  const versions = new Set(
+    documents.map((doc) => doc.openapi?.split(".").slice(0, 2).join(".")).filter(Boolean),
+  );
+  if (versions.size > 1)
+    throw new Error("Use separate openapi entries for different OpenAPI versions");
+  const document = defu({}, ...documents);
+  return document as OpenApiDocument;
+}

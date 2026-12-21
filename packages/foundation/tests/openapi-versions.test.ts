@@ -3,12 +3,15 @@ import { METHODS } from "node:http";
 import {
   createFoundationSimulationServer,
   type Document,
-  type OpenApi32Document,
+  type OpenApiDocument,
   type OpenApiHandlersFor,
+} from "../src/index.ts";
+import {
+  buildRequestValidators,
+  parseOpenApiSpec,
   type OpenApiRequestForPath,
   type OpenApiResponseForPath,
-} from "../src/index.ts";
-import { buildRequestValidators, parseOpenApiSpec } from "../src/openapi/index.ts";
+} from "../src/openapi/index.ts";
 
 const info = { title: "Version tests", version: "1" };
 const integer = { type: "integer" } as const;
@@ -180,7 +183,7 @@ const document32 = {
       },
     },
   },
-} as const satisfies OpenApi32Document;
+} as const satisfies OpenApiDocument;
 
 test("infers reusable media types, QUERY and additional operations by path and ID", () => {
   type Api = typeof document32;
@@ -379,7 +382,7 @@ test("accepts OpenAPI 3.2 header examples in each header position", () => {
         },
       },
     },
-  } satisfies OpenApi32Document;
+  } satisfies OpenApiDocument;
   expect(document.components.headers["X-Token"].examples.sample.serializedValue).toBe("token");
 });
 
@@ -483,7 +486,7 @@ test("requires streaming bodies and honors the actual content type under media r
 }) => {
   const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
   onTestFinished(() => warning.mockRestore());
-  const doc: OpenApi32Document = {
+  const doc: OpenApiDocument = {
     openapi: "3.2.1",
     info,
     paths: {

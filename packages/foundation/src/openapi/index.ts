@@ -2,7 +2,13 @@ export { openApiSchemaToZod } from "./schema.ts";
 export type { OpenApiFormatValidator, OpenApiFormatValidators } from "./schema.ts";
 export { parseOpenApiSpec, openApiPathToExpressPath } from "./parser.ts";
 export { generateOpenApiTypes } from "./generate.ts";
-export type { GenerateOpenApiTypesOptions } from "./generate.ts";
+export type {
+  GenerateOpenApiTypesOptions,
+  OpenApiStartupGenerateTypesOptions,
+} from "./generate.ts";
+export type { OpenApiDocument, PartialDocument } from "./document.ts";
+export type { OpenApiHandler, OpenApiHandlersFor, SimulationHandlers } from "./handlers.ts";
+export type { OpenApiUnhandledResponsePreference } from "./mock.ts";
 export type {
   OpenApiOperationFor,
   OpenApiOperationId,
