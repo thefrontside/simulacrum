@@ -9,17 +9,7 @@ export type {
 export type { OpenApiDocument, PartialDocument } from "./document.ts";
 export type { OpenApiHandler, OpenApiHandlersFor, SimulationHandlers } from "./handlers.ts";
 export type { OpenApiUnhandledResponsePreference } from "./mock.ts";
-export type {
-  OpenApiOperationFor,
-  OpenApiOperationId,
-  OpenApiOperationForPath,
-  OpenApiRequestFor,
-  OpenApiRequestForPath,
-  OpenApiResponseBodyFor,
-  OpenApiResponseFor,
-  OpenApiResponseForPath,
-  OpenApiSchemaType,
-} from "./static-types.ts";
+export type { OpenApiResponseFor, OpenApiSchemaType } from "./static-types.ts";
 export { createMockResponseGenerator } from "./mock.ts";
 export {
   defaultResponseStatus,

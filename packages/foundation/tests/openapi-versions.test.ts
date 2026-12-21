@@ -6,12 +6,7 @@ import {
   type OpenApiDocument,
   type OpenApiHandlersFor,
 } from "../src/index.ts";
-import {
-  buildRequestValidators,
-  parseOpenApiSpec,
-  type OpenApiRequestForPath,
-  type OpenApiResponseForPath,
-} from "../src/openapi/index.ts";
+import { buildRequestValidators, parseOpenApiSpec } from "../src/openapi/index.ts";
 
 const info = { title: "Version tests", version: "1" };
 const integer = { type: "integer" } as const;
@@ -185,19 +180,20 @@ const document32 = {
   },
 } as const satisfies OpenApiDocument;
 
-test("infers reusable media types, QUERY and additional operations by path and ID", () => {
-  type Api = typeof document32;
-  expectTypeOf<OpenApiRequestForPath<Api, "/search", "query">["body"]>().toEqualTypeOf<{
+test("infers handler types for QUERY and additional operations with reusable media types", () => {
+  type Handlers = Required<OpenApiHandlersFor<typeof document32>>;
+  expectTypeOf<Parameters<Handlers["find"]>[0]["body"]>().toEqualTypeOf<{
     readonly limit: number;
   }>();
-  expectTypeOf<OpenApiRequestForPath<Api, "/search", "REPORT">["query"]>().toEqualTypeOf<{
+  expectTypeOf<Parameters<Handlers["report"]>[0]["query"]>().toEqualTypeOf<{
     filters: { readonly limit: number };
   }>();
-  expectTypeOf<OpenApiResponseForPath<Api, "/search", "REPORT">>().toEqualTypeOf<{
+  type ReportResponse = Extract<Awaited<ReturnType<Handlers["report"]>>, { status: number }>;
+  expectTypeOf<ReportResponse>().toEqualTypeOf<{
     status: 200;
     json: { readonly limit: number };
   }>();
-  expectTypeOf<keyof OpenApiHandlersFor<Api>>().toEqualTypeOf<"find" | "report" | "form">();
+  expectTypeOf<keyof Handlers>().toEqualTypeOf<"find" | "report" | "form">();
 });
 
 test("dispatches 3.2 methods and exposes the operation, tags and original document", async ({

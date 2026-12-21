@@ -20,13 +20,7 @@ import type {
   SimulationHandlers,
 } from "../src/index.ts";
 import { createFoundationSimulationServer } from "../src/index.ts";
-import type {
-  OpenApiRequestFor,
-  OpenApiRequestForPath,
-  OpenApiResponseBodyFor,
-  OpenApiSchemaType,
-  OpenApiResponseFor,
-} from "../src/openapi/index.ts";
+import type { OpenApiSchemaType, OpenApiResponseFor } from "../src/openapi/index.ts";
 import type { Operation } from "../src/openapi/parser.ts";
 import { createOpenApiSchemaConverter } from "../src/openapi/schema.ts";
 import type { ResolveJsonPointer } from "../src/openapi/static-types.ts";
@@ -1371,18 +1365,15 @@ describe("OpenAPI request and schema support", () => {
         },
       },
     } as const;
-    type Response = OpenApiResponseFor<typeof document, "get">;
+    type Handler = NonNullable<OpenApiHandlersFor<typeof document>["get"]>;
+    type Response = Awaited<ReturnType<Handler>>;
     expectTypeOf<{ status: 200; json: string }>().toMatchTypeOf<Response>();
     expectTypeOf<{ status: 200; json: number }>().not.toMatchTypeOf<Response>();
     expectTypeOf<{ status: 201; json: number }>().toMatchTypeOf<Response>();
     expectTypeOf<{ status: 201; json: boolean }>().not.toMatchTypeOf<Response>();
     expectTypeOf<{ status: 404; json: boolean }>().toMatchTypeOf<Response>();
-    expectTypeOf<OpenApiResponseBodyFor<typeof document, "get", 200>>().toEqualTypeOf<string>();
-    expectTypeOf<OpenApiResponseBodyFor<typeof document, "get", 201>>().toEqualTypeOf<number>();
-    expectTypeOf<OpenApiResponseBodyFor<typeof document, "get", 404>>().toEqualTypeOf<boolean>();
-    expectTypeOf<
-      OpenApiRequestFor<typeof document, "get">["headers"]["x-mode"]
-    >().toEqualTypeOf<string>();
+    expectTypeOf<{ status: 404; json: string }>().not.toMatchTypeOf<Response>();
+    expectTypeOf<Parameters<Handler>[0]["headers"]["x-mode"]>().toEqualTypeOf<string>();
   });
 
   test("infers inherited Path Items and compatible additional properties", () => {
@@ -1397,10 +1388,8 @@ describe("OpenAPI request and schema support", () => {
       };
       paths: { "/items/{id}": { $ref: "#/components/pathItems/Item" } };
     };
-    expectTypeOf<OpenApiRequestFor<Inherited, "item">["params"]["id"]>().toEqualTypeOf<number>();
-    expectTypeOf<
-      OpenApiRequestForPath<Inherited, "/items/{id}", "get">["params"]["id"]
-    >().toEqualTypeOf<number>();
+    type Handler = NonNullable<OpenApiHandlersFor<Inherited>["item"]>;
+    expectTypeOf<Parameters<Handler>[0]["params"]["id"]>().toEqualTypeOf<number>();
     expectTypeOf<
       ResolveJsonPointer<{ "~1": number; "/": string }, "#/~01">
     >().toEqualTypeOf<number>();

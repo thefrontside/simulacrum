@@ -243,49 +243,18 @@ export type OpenApiOperationId<Document> = {
   >;
 }[keyof PathsOf<Document>];
 
-export type OpenApiOperationFor<Document, OperationId extends PropertyKey> = {
+type OpenApiOperationFor<Document, OperationId extends PropertyKey> = {
   [Path in keyof PathsOf<Document>]: OperationFromPathItem<
     PathOperations<PathItemAt<Document, Path>>,
     OperationId
   >;
 }[keyof PathsOf<Document>];
 
-export type OpenApiOperationForPath<
-  Document,
-  Path extends keyof PathsOf<Document>,
-  Method extends PropertyKey,
-> =
-  PathItemAt<Document, Path> extends AnyRecord
-    ? Method extends keyof PathOperations<PathItemAt<Document, Path>>
-      ? PathOperations<PathItemAt<Document, Path>>[Method]
-      : never
-    : never;
-
 type ResponsesOf<Operation> = Operation extends {
   responses: infer Responses extends AnyRecord;
 }
   ? Responses
   : {};
-
-type ResponseEntry<Responses, Status extends PropertyKey> = Status extends keyof Responses
-  ? Responses[Status]
-  : `${Status & (string | number)}` extends keyof Responses
-    ? Responses[`${Status & (string | number)}`]
-    : NumericString<Status> extends infer Code
-      ? Code extends keyof Responses
-        ? Responses[Code]
-        : never
-      : never;
-
-type ResponseForStatus<Responses, Status extends PropertyKey> = [
-  ResponseEntry<Responses, Status>,
-] extends [never]
-  ? `${Status & (string | number)}` extends `${infer Class extends 1 | 2 | 3 | 4 | 5}${Digit}${Digit}`
-    ? `${Class}XX` extends keyof Responses
-      ? Responses[`${Class}XX`]
-      : ResponseEntry<Responses, "default">
-    : ResponseEntry<Responses, "default">
-  : ResponseEntry<Responses, Status>;
 
 type ContentBody<Content, Document> = Content extends AnyRecord
   ? "application/json" extends keyof Content
@@ -336,7 +305,7 @@ type OpenApiResponseForOperation<Operation, Document> = Operation extends infer 
   ? {
       [Status in keyof ResponsesOf<CurrentOperation> & PropertyKey]: {
         status: StatusForEntry<Status, ResponsesOf<CurrentOperation>>;
-        json: ResponseBodyForEntry<ResponseEntry<ResponsesOf<CurrentOperation>, Status>, Document>;
+        json: ResponseBodyForEntry<ResponsesOf<CurrentOperation>[Status], Document>;
       };
     }[keyof ResponsesOf<CurrentOperation> & PropertyKey]
   : never;
@@ -345,21 +314,6 @@ export type OpenApiResponseFor<
   Document,
   OperationId extends PropertyKey,
 > = OpenApiResponseForOperation<OpenApiOperationFor<Document, OperationId>, Document>;
-
-export type OpenApiResponseForPath<
-  Document,
-  Path extends keyof PathsOf<Document>,
-  Method extends PropertyKey,
-> = OpenApiResponseForOperation<OpenApiOperationForPath<Document, Path, Method>, Document>;
-
-export type OpenApiResponseBodyFor<
-  Document,
-  OperationId extends PropertyKey,
-  Status extends PropertyKey,
-> = ResponseBodyForEntry<
-  ResponseForStatus<ResponsesOf<OpenApiOperationFor<Document, OperationId>>, Status>,
-  Document
->;
 
 type ResponseBodyForEntry<Entry, Document> = Entry extends {
   $ref: infer Ref extends string;
@@ -481,16 +435,6 @@ export type OpenApiRequestFor<
   Document,
   OperationId extends PropertyKey,
 > = OpenApiRequestForOperationId<Document, OperationId>;
-
-export type OpenApiRequestForPath<
-  Document,
-  Path extends keyof PathsOf<Document>,
-  Method extends PropertyKey,
-> = OpenApiRequestForOperation<
-  OpenApiOperationForPath<Document, Path, Method>,
-  Document,
-  ParametersOf<PathItemAt<Document, Path>>
->;
 
 type UnionToIntersection<Union> = (Union extends unknown ? (value: Union) => void : never) extends (
   value: infer Intersection,
