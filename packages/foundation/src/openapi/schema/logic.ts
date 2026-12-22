@@ -88,7 +88,9 @@ export function parseTogether(
 function wireIssuePaths(issues: z.core.$ZodIssue[]): (string | number)[][] {
   return issues.flatMap((issue) => {
     if (issue.code === "custom" && issue.params?.wireValue === "int64") {
-      return [issue.path.filter((segment): segment is string | number => typeof segment !== "symbol")];
+      return [
+        issue.path.filter((segment): segment is string | number => typeof segment !== "symbol"),
+      ];
     }
     if (issue.code === "invalid_union") return issue.errors.flatMap(wireIssuePaths);
     return [];

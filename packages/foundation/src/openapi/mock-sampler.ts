@@ -768,9 +768,7 @@ function rebaseSchemaReferences(schema: unknown, baseUri: string | undefined): u
   }
   for (const keyword of schemaArrayKeywords) {
     if (Array.isArray(source[keyword])) {
-      rebased[keyword] = source[keyword].map((item) =>
-        rebaseSchemaReferences(item, scopedBaseUri),
-      );
+      rebased[keyword] = source[keyword].map((item) => rebaseSchemaReferences(item, scopedBaseUri));
     }
   }
   for (const keyword of schemaMapKeywords) {

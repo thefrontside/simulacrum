@@ -280,7 +280,10 @@ type DecodeUriFragment<
   Decoded extends string = "",
 > = Fragment extends `${infer Prefix}%${infer High}${infer Low}${infer Rest}`
   ? `%${Uppercase<High>}${Uppercase<Low>}` extends keyof UriPercentEscape
-    ? DecodeUriFragment<Rest, `${Decoded}${Prefix}${UriPercentEscape[`%${Uppercase<High>}${Uppercase<Low>}`]}`>
+    ? DecodeUriFragment<
+        Rest,
+        `${Decoded}${Prefix}${UriPercentEscape[`%${Uppercase<High>}${Uppercase<Low>}`]}`
+      >
     : DecodeUriFragment<`${High}${Low}${Rest}`, `${Decoded}${Prefix}%`>
   : `${Decoded}${Fragment}`;
 
