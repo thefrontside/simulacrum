@@ -166,13 +166,123 @@ type AdditionalProperties<Schema, Document, Declared = never> = Schema extends {
       : Record<string, OpenApiSchemaType<Additional, Document> | Declared>
   : unknown;
 
-export type ResolveJsonPointer<Root, Ref extends string> = Ref extends `#/${infer Path}`
-  ? ResolvePointerPath<Root, Path>
+export type ResolveJsonPointer<Root, Ref extends string> = Ref extends `#${infer Fragment}`
+  ? ResolveReferenceFragment<Root, Fragment>
   : Root extends { $self: infer Self extends string }
-    ? Ref extends `${Self}#/${infer Path}`
-      ? ResolvePointerPath<Root, Path>
+    ? Ref extends `${Self}#${infer Fragment}`
+      ? ResolveReferenceFragment<Root, Fragment>
       : unknown
     : unknown;
+
+type ResolveReferenceFragment<Root, Fragment extends string> =
+  DecodeUriFragment<Fragment> extends `/${infer Path}` ? ResolvePointerPath<Root, Path> : unknown;
+
+type UriPercentEscape = {
+  "%20": " ";
+  "%21": "!";
+  "%22": '"';
+  "%23": "#";
+  "%24": "$";
+  "%25": "%";
+  "%26": "&";
+  "%27": "'";
+  "%28": "(";
+  "%29": ")";
+  "%2A": "*";
+  "%2B": "+";
+  "%2C": ",";
+  "%2D": "-";
+  "%2E": ".";
+  "%2F": "/";
+  "%3A": ":";
+  "%3B": ";";
+  "%3C": "<";
+  "%3D": "=";
+  "%3E": ">";
+  "%3F": "?";
+  "%40": "@";
+  "%5B": "[";
+  "%5C": "\\";
+  "%5D": "]";
+  "%5E": "^";
+  "%5F": "_";
+  "%60": "`";
+  "%7E": "~";
+  "%7B": "{";
+  "%7C": "|";
+  "%7D": "}";
+  "%30": "0";
+  "%31": "1";
+  "%32": "2";
+  "%33": "3";
+  "%34": "4";
+  "%35": "5";
+  "%36": "6";
+  "%37": "7";
+  "%38": "8";
+  "%39": "9";
+  "%41": "A";
+  "%42": "B";
+  "%43": "C";
+  "%44": "D";
+  "%45": "E";
+  "%46": "F";
+  "%47": "G";
+  "%48": "H";
+  "%49": "I";
+  "%4A": "J";
+  "%4B": "K";
+  "%4C": "L";
+  "%4D": "M";
+  "%4E": "N";
+  "%4F": "O";
+  "%50": "P";
+  "%51": "Q";
+  "%52": "R";
+  "%53": "S";
+  "%54": "T";
+  "%55": "U";
+  "%56": "V";
+  "%57": "W";
+  "%58": "X";
+  "%59": "Y";
+  "%5A": "Z";
+  "%61": "a";
+  "%62": "b";
+  "%63": "c";
+  "%64": "d";
+  "%65": "e";
+  "%66": "f";
+  "%67": "g";
+  "%68": "h";
+  "%69": "i";
+  "%6A": "j";
+  "%6B": "k";
+  "%6C": "l";
+  "%6D": "m";
+  "%6E": "n";
+  "%6F": "o";
+  "%70": "p";
+  "%71": "q";
+  "%72": "r";
+  "%73": "s";
+  "%74": "t";
+  "%75": "u";
+  "%76": "v";
+  "%77": "w";
+  "%78": "x";
+  "%79": "y";
+  "%7A": "z";
+};
+
+type DecodeUriFragment<
+  Fragment extends string,
+  Decoded extends string = "",
+> = Fragment extends `${infer Prefix}%${infer High}${infer Low}${infer Rest}`
+  ? `%${Uppercase<High>}${Uppercase<Low>}` extends keyof UriPercentEscape
+    ? DecodeUriFragment<Rest, `${Decoded}${Prefix}${UriPercentEscape[`%${Uppercase<High>}${Uppercase<Low>}`]}`>
+    : DecodeUriFragment<`${High}${Low}${Rest}`, `${Decoded}${Prefix}%`>
+  : `${Decoded}${Fragment}`;
 
 type ResolvePointerPath<Value, Path extends string> = Path extends `${infer Head}/${infer Tail}`
   ? ResolvePointerPart<Value, Head> extends infer Next

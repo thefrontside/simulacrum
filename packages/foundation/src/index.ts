@@ -268,7 +268,7 @@ export function createFoundationSimulationServer<
           method: req.method,
           url: req.url,
           query: req.query,
-          body: req.body,
+          body: Buffer.isBuffer(req.body) ? undefined : req.body,
           countRoute: false,
         }),
       );

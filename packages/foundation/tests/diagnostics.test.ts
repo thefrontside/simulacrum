@@ -83,6 +83,34 @@ describe("foundation diagnostics", () => {
     );
   });
 
+  it("does not retain raw upload bytes in request diagnostics", async ({ onTestFinished }) => {
+    const simulator = await createFoundationSimulationServer({
+      port: 0,
+      extendRouter(router) {
+        router.post("/upload", (req, res) => {
+          res.json({ length: Buffer.isBuffer(req.body) ? req.body.length : 0 });
+        });
+      },
+    })().listen(0);
+    onTestFinished(() => simulator.ensureClose());
+
+    const payload = new Uint8Array(1024);
+    const upload = await fetch(`http://127.0.0.1:${simulator.port}/upload`, {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: payload,
+    });
+    expect(await upload.json()).toEqual({ length: payload.length });
+
+    const response = await fetch(`http://127.0.0.1:${simulator.port}/_simulation/state`);
+    const diagnostics = (await response.json()) as DiagnosticsSnapshot;
+    const uploadLog = Object.values(diagnostics.state.simulationLogs).find((log) =>
+      log.message.includes("POST /upload"),
+    );
+    expect(uploadLog).toBeDefined();
+    expect(uploadLog?.meta).not.toHaveProperty("body");
+  });
+
   it("links to root routes and preserves empty segments in both discovery views", async ({
     onTestFinished,
   }) => {

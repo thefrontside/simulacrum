@@ -52,7 +52,6 @@ export async function generateOpenApiTypes(
     .update(serialized)
     .digest("hex");
   const footer = ` as const;\nexport type OpenApiDocument = typeof ${exportName};\n`;
-  if (options.skipIfUnchanged && (await isCurrent(outputPath, fingerprint, footer))) return;
 
   // A plain "__proto__" literal key sets the prototype instead of defining a property.
   const literal = JSON.stringify(JSON.parse(serialized), null, 2).replace(
@@ -60,6 +59,7 @@ export async function generateOpenApiTypes(
     '$1["__proto__"]:',
   );
   const body = `export const ${exportName} = ${literal}${footer}`;
+  if (options.skipIfUnchanged && (await isCurrent(outputPath, fingerprint, body))) return;
   const stamp = `// OpenAPI fingerprint: ${fingerprint} ${Buffer.byteLength(body)}\n`;
   const directory = path.dirname(outputPath);
   await mkdir(directory, { recursive: true });
@@ -73,7 +73,7 @@ export async function generateOpenApiTypes(
   }
 }
 
-async function isCurrent(outputPath: string, fingerprint: string, footer: string) {
+async function isCurrent(outputPath: string, fingerprint: string, body: string) {
   let file;
   try {
     file = await open(outputPath, "r");
@@ -91,15 +91,14 @@ async function isCurrent(outputPath: string, fingerprint: string, footer: string
     );
     if (stamp?.[1] !== fingerprint) return false;
     const length = Number(stamp[2]);
-    if (!Number.isSafeInteger(length) || length < footer.length) return false;
+    const expectedBody = Buffer.from(body, "utf8");
+    if (!Number.isSafeInteger(length) || length !== expectedBody.length) return false;
 
-    // Reading the footer at the stamped offset catches partial files while
-    // allowing callers to append content after the generated module.
-    const end = Buffer.alloc(footer.length);
-    const position = generatedHeader.length + stamp[0].length + length - end.length;
-    if (!Number.isSafeInteger(position)) return false;
-    const read = await file.read(end, 0, end.length, position);
-    return read.bytesRead === end.length && end.toString("utf8") === footer;
+    // Compare only the generated module; callers may append content afterward.
+    const actualBody = Buffer.alloc(length);
+    const position = generatedHeader.length + stamp[0].length;
+    const read = await file.read(actualBody, 0, actualBody.length, position);
+    return read.bytesRead === actualBody.length && actualBody.equals(expectedBody);
   } finally {
     await file.close();
   }

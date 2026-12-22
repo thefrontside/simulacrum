@@ -48,13 +48,6 @@ export function parseTogether(
   recheck: RecheckSchema = safeParse,
 ): unknown {
   const results = schemas.map((schema) => parse(schema, input));
-  const wireFailure = results.find(
-    (result) => !result.success && result.error.issues.some(isWireIssue),
-  );
-  if (wireFailure) {
-    addIssues(wireFailure, ctx);
-    return z.NEVER;
-  }
   let output = input;
   for (const result of results) {
     if (!result.success) continue;
@@ -65,6 +58,15 @@ export function parseTogether(
   const decoded = !isDeepStrictEqual(input, output);
   for (const [index, schema] of schemas.entries()) {
     const original = results[index]!;
+    if (
+      !original.success &&
+      wireIssuePaths(original.error.issues).some(
+        (path) => !isDeepStrictEqual(valueAtPath(input, path), valueAtPath(output, path)),
+      )
+    ) {
+      addIssues(original, ctx);
+      return z.NEVER;
+    }
     if (original.success && isDeepStrictEqual(original.data, output)) continue;
     const result = original.success
       ? recheck(schema, output, input)
@@ -83,10 +85,23 @@ export function parseTogether(
   return output;
 }
 
-function isWireIssue(issue: z.core.$ZodIssue): boolean {
-  return issue.code === "custom"
-    ? issue.params?.wireValue === "int64"
-    : issue.code === "invalid_union" && issue.errors.some((issues) => issues.some(isWireIssue));
+function wireIssuePaths(issues: z.core.$ZodIssue[]): (string | number)[][] {
+  return issues.flatMap((issue) => {
+    if (issue.code === "custom" && issue.params?.wireValue === "int64") {
+      return [issue.path.filter((segment): segment is string | number => typeof segment !== "symbol")];
+    }
+    if (issue.code === "invalid_union") return issue.errors.flatMap(wireIssuePaths);
+    return [];
+  });
+}
+
+function valueAtPath(value: unknown, path: (string | number)[]): unknown {
+  let current = value;
+  for (const segment of path) {
+    if (!current || typeof current !== "object") return undefined;
+    current = (current as Record<string | number, unknown>)[segment];
+  }
+  return current;
 }
 
 function mergeOutput(

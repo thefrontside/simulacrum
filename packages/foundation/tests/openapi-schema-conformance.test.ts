@@ -645,4 +645,29 @@ describe("JSON Schema 2020-12 conformance", () => {
       expect(zodValidator.safeParse(value).success).toBe(valid);
     }
   });
+
+  test("pointer-form dynamic references remain bound to their pointer target", () => {
+    const schema = {
+      $id: "https://example.com/root",
+      $dynamicAnchor: "node",
+      type: "object",
+      properties: {
+        x: { $dynamicRef: "https://example.com/target#/$defs/leaf" },
+      },
+      $defs: {
+        target: {
+          $id: "https://example.com/target",
+          $defs: {
+            leaf: { $dynamicAnchor: "node", type: "integer" },
+          },
+        },
+      },
+    };
+    const zodValidator = openApiSchemaToZod(schema, {
+      resolveRef: createOpenApiRefResolver(schema),
+    });
+
+    expect(zodValidator.safeParse({ x: 1 }).success).toBe(true);
+    expect(zodValidator.safeParse({ x: { x: 1 } }).success).toBe(false);
+  });
 });

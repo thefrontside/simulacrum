@@ -199,7 +199,7 @@ function generate(schema: any, context: SamplingContext, checkHints = true): unk
     const siblings = { ...schema };
     delete siblings.$ref;
     delete siblings.$dynamicRef;
-    const merged = mergeSchemas(target.schema, siblings);
+    const merged = mergeSchemas(target.schema, rebaseSchemaReferences(siblings, baseUri));
     delete merged.$id;
     return generate(
       merged,
@@ -720,6 +720,72 @@ function fallbackForType(type: string): unknown {
     default:
       return {};
   }
+}
+
+const singleSchemaKeywords = new Set([
+  "additionalProperties",
+  "unevaluatedProperties",
+  "unevaluatedItems",
+  "items",
+  "contains",
+  "propertyNames",
+  "not",
+  "if",
+  "then",
+  "else",
+  "contentSchema",
+]);
+const schemaArrayKeywords = new Set(["allOf", "anyOf", "oneOf", "prefixItems"]);
+const schemaMapKeywords = new Set([
+  "$defs",
+  "definitions",
+  "properties",
+  "patternProperties",
+  "dependentSchemas",
+  "dependencies",
+]);
+
+function rebaseSchemaReferences(schema: unknown, baseUri: string | undefined): unknown {
+  if (Array.isArray(schema)) return schema.map((item) => rebaseSchemaReferences(item, baseUri));
+  if (!schema || typeof schema !== "object") return schema;
+
+  const source = schema as Record<string, unknown>;
+  const scopedBaseUri = resolveSchemaBaseUri(source.$id, baseUri);
+  const rebased = { ...source };
+  for (const keyword of ["$ref", "$dynamicRef"]) {
+    const ref = source[keyword];
+    if (typeof ref !== "string" || !scopedBaseUri) continue;
+    try {
+      rebased[keyword] = new URL(ref, scopedBaseUri).href;
+    } catch {
+      // Leave invalid references unchanged so normal validation reports them.
+    }
+  }
+  for (const keyword of singleSchemaKeywords) {
+    if (source[keyword] !== undefined) {
+      rebased[keyword] = rebaseSchemaReferences(source[keyword], scopedBaseUri);
+    }
+  }
+  for (const keyword of schemaArrayKeywords) {
+    if (Array.isArray(source[keyword])) {
+      rebased[keyword] = source[keyword].map((item) =>
+        rebaseSchemaReferences(item, scopedBaseUri),
+      );
+    }
+  }
+  for (const keyword of schemaMapKeywords) {
+    const entries = source[keyword];
+    if (!entries || typeof entries !== "object" || Array.isArray(entries)) continue;
+    rebased[keyword] = Object.fromEntries(
+      Object.entries(entries).map(([key, value]) => [
+        key,
+        Array.isArray(value) && keyword === "dependencies"
+          ? value
+          : rebaseSchemaReferences(value, scopedBaseUri),
+      ]),
+    );
+  }
+  return rebased;
 }
 
 function mergeSchemas(left: any, right: any): Record<string, any> {

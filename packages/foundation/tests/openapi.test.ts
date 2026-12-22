@@ -763,6 +763,49 @@ describe("OpenAPI request and schema support", () => {
     expect((mock as any).id).toBeGreaterThanOrEqual(10);
   });
 
+  test("resolves schema siblings relative to their referring document", () => {
+    const document = {
+      openapi: "3.1.0",
+      $id: "https://example.test/api/openapi.json",
+      info: { title: "test", version: "1" },
+      paths: {},
+      components: {
+        schemas: {
+          Base: {
+            $id: "https://example.test/shared/base.json",
+            type: "object",
+          },
+          Item: {
+            $id: "https://example.test/api/types/item.json",
+            const: "from-referring-document",
+          },
+        },
+      },
+    } as any;
+    const schema = {
+      $ref: "https://example.test/shared/base.json",
+      type: "object",
+      required: ["item"],
+      properties: { item: { $ref: "./types/item.json" } },
+    };
+    const operation: Operation = {
+      operationId: undefined,
+      method: "get",
+      path: "/",
+      baseUri: "https://example.test/api/openapi.json",
+      parameters: [],
+      responses: {
+        "200": {
+          description: "Sibling reference",
+          content: { "application/json": { schema } },
+        },
+      },
+    };
+
+    const { mock } = createMockResponseGenerator(mockFaker, operation, document)(200);
+    expect(mock).toEqual({ item: "from-referring-document" });
+  });
+
   test("only warns about missing responses for OpenAPI 3.0 operations", () => {
     const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
@@ -966,6 +1009,48 @@ describe("OpenAPI request and schema support", () => {
     });
     expect(conditional.safeParse({ n: "01", y: "no" }).success).toBe(false);
     expect(conditional.safeParse({ n: "02", y: "yes" }).success).toBe(true);
+  });
+
+  test("keeps int64 wire failures local to their anyOf alternative", () => {
+    const validator = openApiSchemaToZod(
+      {
+        allOf: [
+          {
+            anyOf: [
+              {
+                type: "object",
+                required: ["n"],
+                properties: { n: { type: "integer", format: "int64" } },
+              },
+              { type: "object", properties: { x: { minimum: 2 } } },
+            ],
+          },
+          { type: "object", properties: { x: { type: "integer" } } },
+        ],
+      },
+      { coerce: true },
+    );
+
+    expect(validator.safeParse({ n: "9007199254740993", x: "3" })).toEqual({
+      success: true,
+      data: { n: "9007199254740993", x: 3 },
+    });
+  });
+
+  test("tracks submitted values in deeply nested unchanged properties without recursion", () => {
+    const validator = openApiSchemaToZod(
+      {
+        allOf: [
+          { properties: { count: { type: "integer" } } },
+          { properties: { name: { type: "string" } } },
+        ],
+      },
+      { coerce: true },
+    );
+    let ignored: Record<string, unknown> = {};
+    for (let depth = 0; depth < 20_000; depth++) ignored = { ignored };
+
+    expect(validator.safeParse({ count: "3", name: "item", ignored }).success).toBe(true);
   });
 
   test("checks submitted key presence and cardinality before inserting defaults", () => {
@@ -1402,6 +1487,12 @@ describe("OpenAPI request and schema support", () => {
     expectTypeOf<
       ResolveJsonPointer<{ "~1": number; "/": string }, "#/~01">
     >().toEqualTypeOf<number>();
+    expectTypeOf<
+      ResolveJsonPointer<
+        { components: { pathItems: { Item: { get: { operationId: "encoded" } } } } },
+        "#/components/pathItems/%49tem"
+      >
+    >().toEqualTypeOf<{ get: { operationId: "encoded" } }>();
     type Additional = OpenApiSchemaType<{
       type: "object";
       properties: { name: { type: "string" } };
@@ -1972,52 +2063,52 @@ describe("OpenAPI request and schema support", () => {
   });
 
   test("reports broken request contracts on the affected operations", () => {
-    const { routes } = parseOpenApiSpec({
-      openapi: "3.2.0",
-      paths: {
-        "/body": { post: { requestBody: { $ref: "#/components/requestBodies/Missing" } } },
-        "/parameter": { get: { parameters: [{ $ref: "#/components/parameters/Loop" }] } },
-        "/media": {
-          post: {
-            requestBody: {
-              content: {
-                "application/json": { $ref: "#/components/mediaTypes/Missing" },
+    expect(() =>
+      parseOpenApiSpec({
+        openapi: "3.2.0",
+        paths: {
+          "/body": { post: { requestBody: { $ref: "#/components/requestBodies/Missing" } } },
+          "/parameter": { get: { parameters: [{ $ref: "#/components/parameters/Loop" }] } },
+          "/media": {
+            post: {
+              requestBody: {
+                content: {
+                  "application/json": { $ref: "#/components/mediaTypes/Missing" },
+                },
               },
             },
           },
+          "/health": { get: {} },
         },
-        "/health": { get: {} },
-      },
-      components: { parameters: { Loop: { $ref: "#/components/parameters/Loop" } } },
-    });
-    const input = {
-      params: {},
-      query: {},
-      headers: {},
-      cookies: {},
-      body: undefined,
-      contentType: undefined,
-    };
-    for (const [id, path] of [
-      ["post:/body", "body"],
-      ["get:/parameter", "parameters"],
-      ["post:/media", "body"],
-    ]) {
-      expect(buildRequestValidators(routes.get(id)!.operation).safeParse(input)).toMatchObject({
-        success: false,
-        error: {
-          issues: [
-            {
-              path: [path],
-              message: expect.stringContaining("Unresolved OpenAPI request reference"),
+        components: { parameters: { Loop: { $ref: "#/components/parameters/Loop" } } },
+      }),
+    ).toThrow(
+      /\[OpenAPI\] Unresolved request references:[\s\S]*POST \/body: body: #\/components\/requestBodies\/Missing[\s\S]*GET \/parameter: parameters: #\/components\/parameters\/Loop[\s\S]*POST \/media: body: #\/components\/mediaTypes\/Missing/,
+    );
+  });
+
+  test("ignores unresolved media references on overridden path parameters", () => {
+    expect(() =>
+      parseOpenApiSpec({
+        openapi: "3.2.0",
+        paths: {
+          "/items": {
+            parameters: [
+              {
+                name: "q",
+                in: "query",
+                content: {
+                  "application/json": { $ref: "#/components/mediaTypes/Missing" },
+                },
+              },
+            ],
+            get: {
+              parameters: [{ name: "q", in: "query", schema: { type: "string" } }],
             },
-          ],
+          },
         },
-      });
-    }
-    expect(
-      buildRequestValidators(routes.get("get:/health")!.operation).safeParse(input).success,
-    ).toBe(true);
+      }),
+    ).not.toThrow();
   });
 
   test("compiles validators on first use and reuses them for subsequent requests", async ({
@@ -3062,6 +3153,12 @@ describe("OpenAPI request and schema support", () => {
       expect(generated).toMatch(/OpenAPI fingerprint: [a-f0-9]{64}/);
       expect(generated).toContain("as const;");
       expect(generated).toContain("#/components/schemas/Pet");
+      await writeFile(
+        outputPath,
+        generated.replace("export const openapiDocument", "export const openapiDocumenT"),
+      );
+      await server.generateTypes({ outputPath, skipIfUnchanged: true });
+      expect(await readFile(outputPath, "utf8")).toBe(generated);
       await writeFile(outputPath, generated.split("\n").slice(0, 2).join("\n") + "\n");
       await server.generateTypes({ outputPath, skipIfUnchanged: true });
       expect(await readFile(outputPath, "utf8")).toBe(generated);

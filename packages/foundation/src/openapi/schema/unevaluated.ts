@@ -45,12 +45,16 @@ export class SchemaEvaluation {
     const previousCheck = this.checking;
     const originals = new WeakMap<object, unknown>();
     function remember(candidate: unknown, submitted: unknown) {
-      if (!candidate || typeof candidate !== "object" || originals.has(candidate)) return;
-      originals.set(candidate, submitted);
-      if (!submitted || typeof submitted !== "object") return;
-      for (const [key, child] of Object.entries(candidate)) {
-        if (Object.hasOwn(submitted, key)) {
-          remember(child, (submitted as Record<string, unknown>)[key]);
+      const pending: [unknown, unknown][] = [[candidate, submitted]];
+      while (pending.length > 0) {
+        const [current, original] = pending.pop()!;
+        if (!current || typeof current !== "object" || originals.has(current)) continue;
+        originals.set(current, original);
+        if (!original || typeof original !== "object") continue;
+        for (const [key, child] of Object.entries(current)) {
+          if (Object.hasOwn(original, key)) {
+            pending.push([child, (original as Record<string, unknown>)[key]]);
+          }
         }
       }
     }

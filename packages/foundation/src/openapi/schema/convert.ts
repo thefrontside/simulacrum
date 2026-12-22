@@ -157,6 +157,7 @@ class SchemaConverter {
     if (typeof schema.$dynamicRef !== "string") return undefined;
 
     const target = resolveReferencedSchema(resolve, schema.$dynamicRef, baseUri);
+    if (!this.hasNamedFragment(schema.$dynamicRef)) return target;
     const anchor =
       target?.schema && typeof target.schema === "object"
         ? (target.schema as Record<string, unknown>).$dynamicAnchor
@@ -164,6 +165,18 @@ class SchemaConverter {
     return typeof anchor === "string"
       ? (scope.find((candidate) => candidate.schema.$dynamicAnchor === anchor) ?? target)
       : target;
+  }
+
+  private hasNamedFragment(ref: string): boolean {
+    const hash = ref.indexOf("#");
+    if (hash < 0 || hash === ref.length - 1) return false;
+    let fragment = ref.slice(hash + 1);
+    try {
+      fragment = decodeURIComponent(fragment);
+    } catch {
+      return false;
+    }
+    return !fragment.startsWith("/");
   }
 
   private hasPropertyFlag(

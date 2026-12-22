@@ -128,6 +128,7 @@ export function parseOpenApiSpec(
   };
 
   const routes = new Map<string, RouteInfo>();
+  const unresolvedRequestErrors: string[] = [];
 
   if (!source.paths || typeof source.paths !== "object") {
     return { version, routes };
@@ -165,10 +166,12 @@ export function parseOpenApiSpec(
       for (const list of [pathItemParams, opParams]) {
         const querystrings = new Set<string>();
         for (const entry of list) {
-          const parameter = resolveContent(entry, (ref) =>
-            unresolvedRequestRefs.push({ path: "parameters", ref }),
-          );
-          if (!parameter) continue;
+          const parameter = resolveObjectReference(entry, resolveRef);
+          if (isRef(parameter)) {
+            unresolvedRequestRefs.push({ path: "parameters", ref: parameter.$ref });
+            continue;
+          }
+          if (!parameter || typeof parameter !== "object") continue;
           const normalized = normalizeParameter(parameter);
           const name =
             normalized.in === "header" ? normalized.name?.toLowerCase() : normalized.name;
@@ -180,11 +183,16 @@ export function parseOpenApiSpec(
             }
             querystrings.add(name);
           }
-          parameters.set(`${normalized.in}:${name}`, normalized);
+          parameters.set(`${normalized.in}:${name}`, parameter);
         }
       }
 
-      const normalizedParameters = [...parameters.values()];
+      const normalizedParameters = [...parameters.values()].flatMap((parameter) => {
+        const resolved = resolveContent(parameter, (ref) =>
+          unresolvedRequestRefs.push({ path: "parameters", ref }),
+        );
+        return resolved ? [normalizeParameter(resolved)] : [];
+      });
       if (version === "3.2") validateQuerystring(normalizedParameters, method, template);
 
       const requestBody = resolveContent(operation.requestBody, (ref) =>
@@ -208,6 +216,13 @@ export function parseOpenApiSpec(
         ),
         resolveRef,
       };
+      if (unresolvedRequestRefs.length > 0) {
+        unresolvedRequestErrors.push(
+          `${method.toUpperCase()} ${template}: ${unresolvedRequestRefs
+            .map(({ path, ref }) => `${path}: ${ref}`)
+            .join(", ")}`,
+        );
+      }
 
       routes.set(routeKey, {
         expressPath,
@@ -217,6 +232,12 @@ export function parseOpenApiSpec(
         operation: op,
       });
     }
+  }
+
+  if (unresolvedRequestErrors.length > 0) {
+    throw new Error(
+      `[OpenAPI] Unresolved request references:\n${unresolvedRequestErrors.join("\n")}`,
+    );
   }
 
   return { version, routes };
