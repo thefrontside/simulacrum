@@ -403,23 +403,38 @@ type NormalizeMediaTypeKey<MediaType extends string> = Lowercase<
   TrimMediaType<MediaType extends `${infer Base};${string}` ? Base : MediaType>
 >;
 
-type TrimMediaType<Value extends string> = Value extends ` ${infer Rest}`
+type MediaWhitespace =
+  | "\u0009"
+  | "\u000a"
+  | "\u000b"
+  | "\u000c"
+  | "\u000d"
+  | "\u0020"
+  | "\u00a0"
+  | "\u1680"
+  | "\u2000"
+  | "\u2001"
+  | "\u2002"
+  | "\u2003"
+  | "\u2004"
+  | "\u2005"
+  | "\u2006"
+  | "\u2007"
+  | "\u2008"
+  | "\u2009"
+  | "\u200a"
+  | "\u2028"
+  | "\u2029"
+  | "\u202f"
+  | "\u205f"
+  | "\u3000"
+  | "\ufeff";
+
+type TrimMediaType<Value extends string> = Value extends `${MediaWhitespace}${infer Rest}`
   ? TrimMediaType<Rest>
-  : Value extends `${infer Rest} `
+  : Value extends `${infer Rest}${MediaWhitespace}`
     ? TrimMediaType<Rest>
-    : Value extends `\t${infer Rest}`
-      ? TrimMediaType<Rest>
-      : Value extends `${infer Rest}\t`
-        ? TrimMediaType<Rest>
-        : Value extends `\r${infer Rest}`
-          ? TrimMediaType<Rest>
-          : Value extends `${infer Rest}\r`
-            ? TrimMediaType<Rest>
-            : Value extends `\n${infer Rest}`
-              ? TrimMediaType<Rest>
-              : Value extends `${infer Rest}\n`
-                ? TrimMediaType<Rest>
-                : Value;
+    : Value;
 
 type MediaTypeBody<
   Entry,

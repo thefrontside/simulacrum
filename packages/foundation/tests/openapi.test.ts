@@ -1587,7 +1587,7 @@ describe("OpenAPI request and schema support", () => {
               responses: {
                 200: {
                   content: {
-                    " application/json": {
+                    "\u00a0 application/json \ufeff": {
                       schema: {
                         type: "object";
                         required: ["id"];
