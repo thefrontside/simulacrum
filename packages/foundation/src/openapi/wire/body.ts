@@ -7,6 +7,7 @@ export function decodeFormValue(
   selected: SelectedContent,
   resolveRef: OpenApiRefResolver | undefined,
   valueHint?: unknown,
+  charset = "utf-8",
 ) {
   const encoded = typeof raw === "string";
   const schema = resolveObjectReference(selected.entry.schema, resolveRef) as
@@ -17,7 +18,7 @@ export function decodeFormValue(
     for (const pair of raw.split("&")) {
       if (pair === "") continue;
       const separator = pair.indexOf("=");
-      const name = decodeFormComponent(separator < 0 ? pair : pair.slice(0, separator));
+      const name = decodeFormComponent(separator < 0 ? pair : pair.slice(0, separator), charset);
       const value = separator < 0 ? "" : pair.slice(separator + 1);
       const values = form.get(name);
       if (values) values.push(value);
@@ -57,13 +58,13 @@ export function decodeFormValue(
         const items = value.split(splitPattern);
         return items.map((item, index) =>
           coerceFormValue(
-            encoded ? decodeFormComponent(item) : item,
+            encoded ? decodeFormComponent(item, charset) : item,
             Array.isArray(hint) ? hint[index] : undefined,
           ),
         );
       });
     } else {
-      const decoded = encoded ? values.map(decodeFormComponent) : values;
+      const decoded = encoded ? values.map((item) => decodeFormComponent(item, charset)) : values;
       result[name] =
         isArray || decoded.length > 1
           ? decoded.map((item, index) =>
@@ -75,8 +76,30 @@ export function decodeFormValue(
   return result;
 }
 
-function decodeFormComponent(value: string): string {
-  return new URLSearchParams(`value=${value}`).get("value") ?? "";
+function decodeFormComponent(value: string, charset: string): string {
+  let decoded = "";
+  for (let index = 0; index < value.length; ) {
+    if (value[index] === "+") {
+      decoded += " ";
+      index++;
+      continue;
+    }
+    if (value[index] !== "%") {
+      decoded += value[index++];
+      continue;
+    }
+    const bytes: number[] = [];
+    while (value[index] === "%" && /^[\da-f]{2}$/i.test(value.slice(index + 1, index + 3))) {
+      bytes.push(Number.parseInt(value.slice(index + 1, index + 3), 16));
+      index += 3;
+    }
+    if (bytes.length === 0) {
+      decoded += value[index++];
+      continue;
+    }
+    decoded += new TextDecoder(charset).decode(Uint8Array.from(bytes));
+  }
+  return decoded;
 }
 
 function coerceFormValue(value: string | undefined, hint: unknown): unknown {
@@ -213,6 +236,7 @@ export function parseMultipart(
   contentType: string | undefined,
   schema: unknown,
   resolveRef: OpenApiRefResolver | undefined,
+  encoding?: Record<string, { contentType?: string }>,
 ): Record<string, unknown> {
   const objectSchema = resolveObjectReference(schema, resolveRef) as
     | Record<string, any>
@@ -231,18 +255,30 @@ export function parseMultipart(
     const name = headers.match(/name="([^"]+)"/i)?.[1];
     if (!name) continue;
     const filename = headers.match(/filename="([^"]*)"/i)?.[1];
-    const partContentType = headers.match(/content-type:\s*([^\r\n]+)/i)?.[1];
-    const item =
-      filename !== undefined
-        ? { filename, contentType: partContentType, data: body }
-        : partContentType && isJsonMediaType(partContentType)
-          ? JSON.parse(body.toString("utf8"))
-          : body.toString("utf8");
+    const partContentType = headers.match(/^content-type:\s*([^\r\n]+)/im)?.[1];
     const properties = objectSchema?.properties;
     const propertySchema =
       properties && Object.hasOwn(properties, name)
-        ? properties[name]
-        : objectSchema?.additionalProperties;
+        ? resolveObjectReference(properties[name], resolveRef)
+        : resolveObjectReference(objectSchema?.additionalProperties, resolveRef);
+    const declaredContentType = encoding?.[name]?.contentType;
+    const defaultContentType =
+      propertySchema &&
+      typeof propertySchema === "object" &&
+      ((propertySchema as any).type === "object" ||
+        (Array.isArray((propertySchema as any).type) &&
+          (propertySchema as any).type.includes("object")) ||
+        (propertySchema as any).type === "array" ||
+        "properties" in propertySchema)
+        ? "application/json"
+        : "text/plain";
+    const effectiveContentType = partContentType ?? declaredContentType ?? defaultContentType;
+    const item =
+      filename !== undefined
+        ? { filename, contentType: partContentType, data: body }
+        : isJsonMediaType(effectiveContentType)
+          ? JSON.parse(body.toString("utf8"))
+          : body.toString("utf8");
     if (schemaRequiresArray(propertySchema, resolveRef)) {
       const items = result[name];
       if (Array.isArray(items)) items.push(item);

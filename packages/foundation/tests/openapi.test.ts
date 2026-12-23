@@ -1489,6 +1489,12 @@ describe("OpenAPI request and schema support", () => {
                   required: ["active"],
                   properties: { active: { type: "boolean" } },
                 },
+                metadataDefault: {
+                  type: "object",
+                  required: ["count"],
+                  properties: { count: { type: "integer" } },
+                },
+                label: { type: "string" },
               },
             },
           },
@@ -1505,7 +1511,7 @@ describe("OpenAPI request and schema support", () => {
       ),
       fileBytes,
       Buffer.from(
-        '\r\n--part\r\nContent-Disposition: form-data; name="counts"\r\n\r\n1\r\n--part\r\nContent-Disposition: form-data; name="counts"\r\n\r\n2\r\n--part\r\nContent-Disposition: form-data; name="nullableFiles"; filename="nullable.bin"\r\n\r\nnullable\r\n--part\r\nContent-Disposition: form-data; name="composed"\r\n\r\nvalue\r\n--part\r\nContent-Disposition: form-data; name="metadata"\r\nContent-Type: application/json\r\n\r\n{"active":true}\r\n--part--\r\n',
+        '\r\n--part\r\nContent-Disposition: form-data; name="counts"\r\n\r\n1\r\n--part\r\nContent-Disposition: form-data; name="counts"\r\n\r\n2\r\n--part\r\nContent-Disposition: form-data; name="nullableFiles"; filename="nullable.bin"\r\n\r\nnullable\r\n--part\r\nContent-Disposition: form-data; name="composed"\r\n\r\nvalue\r\n--part\r\nContent-Disposition: form-data; name="metadata"\r\nContent-Type: application/json\r\n\r\n{"active":true}\r\n--part\r\nContent-Disposition: form-data; name="metadataDefault"\r\n\r\n{"count":1}\r\n--part\r\nContent-Disposition: form-data; name="label"\r\nX-Content-Type: application/json\r\n\r\nhello\r\n--part--\r\n',
       ),
     ]);
     expect(
@@ -1531,6 +1537,8 @@ describe("OpenAPI request and schema support", () => {
           ],
           composed: ["value"],
           metadata: { active: true },
+          metadataDefault: { count: 1 },
+          label: "hello",
           files: [
             {
               filename: "file.bin",
@@ -1570,6 +1578,35 @@ describe("OpenAPI request and schema support", () => {
     >;
     expectTypeOf<201>().toMatchTypeOf<Range["status"]>();
     expectTypeOf<404>().not.toMatchTypeOf<Range["status"]>();
+    type PaddedResponse = OpenApiResponseFor<
+      {
+        paths: {
+          "/": {
+            get: {
+              operationId: "padded";
+              responses: {
+                200: {
+                  content: {
+                    " application/json": {
+                      schema: {
+                        type: "object";
+                        required: ["id"];
+                        properties: { id: { type: "integer" } };
+                      };
+                    };
+                    "text/plain": { schema: { type: "string" } };
+                  };
+                };
+              };
+            };
+          };
+        };
+      },
+      "padded"
+    >;
+    expectTypeOf<Extract<PaddedResponse, { status: 200 }>["json"]>().toEqualTypeOf<{
+      id: number;
+    }>();
   });
 
   test("infers directional schema properties and schema-less media types", () => {
@@ -1623,6 +1660,14 @@ describe("OpenAPI request and schema support", () => {
                           },
                           { type: "string" },
                         ],
+                      },
+                      limited: {
+                        enum: ["ok"],
+                        anyOf: [{ type: "string" }, { type: "number" }],
+                      },
+                      fixed: {
+                        const: "fixed",
+                        oneOf: [{ type: "string" }, { type: "number" }],
                       },
                     },
                   },
@@ -1678,6 +1723,8 @@ describe("OpenAPI request and schema support", () => {
     expectTypeOf<NonNullable<Request["body"]>["variant"]>().toMatchTypeOf<
       { id?: unknown } | string | undefined
     >();
+    expectTypeOf<NonNullable<Request["body"]>["limited"]>().toEqualTypeOf<"ok" | undefined>();
+    expectTypeOf<NonNullable<Request["body"]>["fixed"]>().toEqualTypeOf<"fixed" | undefined>();
     expectTypeOf<{
       status: 200;
       json: { id: number; password?: string };
@@ -1849,6 +1896,17 @@ describe("OpenAPI request and schema support", () => {
         mixed: "x,y",
         toString: [8],
       });
+    const latin1 = buildRequestValidators(operation)?.safeParse({
+      params: {},
+      query: {},
+      headers: {},
+      cookies: {},
+      body: { name: "caf�" },
+      rawBody: "name=caf%E9",
+      rawBodyCharset: "iso-8859-1",
+      contentType: "application/x-www-form-urlencoded; charset=iso-8859-1",
+    });
+    expect(latin1).toMatchObject({ success: true, data: { body: { name: "café" } } });
   });
 
   test("rejects a request body with a declared but unsupported content type", () => {

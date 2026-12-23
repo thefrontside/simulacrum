@@ -31,6 +31,7 @@ type ZodTypeAny = z.ZodType;
 export interface RawRequestData {
   rawQuery?: string;
   rawBody?: string;
+  rawBodyCharset?: string;
   params: Record<string, unknown>;
   query: Record<string, unknown>;
   headers: Record<string, unknown>;
@@ -378,7 +379,7 @@ function requestBodySchema(operation: Operation): {
 function parseRequestBody(
   operation: Operation,
   body: { required: boolean; content: Record<string, any> },
-  { body: value, bodyPresent, contentType, rawBody }: RawRequestData,
+  { body: value, bodyPresent, contentType, rawBody, rawBodyCharset }: RawRequestData,
   compile: CompileRequestSchema,
 ): { success: true; data: unknown } | RequestValidationFailure {
   const selected = selectContent(body.content, contentType);
@@ -427,9 +428,15 @@ function parseRequestBody(
   try {
     parsedValue =
       mediaType.startsWith("multipart/") && Buffer.isBuffer(value)
-        ? parseMultipart(value, contentType, selected.entry.schema, operation.resolveRef)
+        ? parseMultipart(
+            value,
+            contentType,
+            selected.entry.schema,
+            operation.resolveRef,
+            selected.entry.encoding,
+          )
         : mediaType === "application/x-www-form-urlencoded" && rawBody !== undefined
-          ? decodeFormValue(rawBody, selected, operation.resolveRef)
+          ? decodeFormValue(rawBody, selected, operation.resolveRef, undefined, rawBodyCharset)
           : mediaType === "application/x-www-form-urlencoded" &&
               value !== null &&
               typeof value === "object" &&

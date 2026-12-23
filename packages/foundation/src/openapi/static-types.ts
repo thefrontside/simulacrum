@@ -400,8 +400,26 @@ type DefaultResponseBody<Content, Document> = {
   : never;
 
 type NormalizeMediaTypeKey<MediaType extends string> = Lowercase<
-  MediaType extends `${infer Base};${string}` ? Base : MediaType
+  TrimMediaType<MediaType extends `${infer Base};${string}` ? Base : MediaType>
 >;
+
+type TrimMediaType<Value extends string> = Value extends ` ${infer Rest}`
+  ? TrimMediaType<Rest>
+  : Value extends `${infer Rest} `
+    ? TrimMediaType<Rest>
+    : Value extends `\t${infer Rest}`
+      ? TrimMediaType<Rest>
+      : Value extends `${infer Rest}\t`
+        ? TrimMediaType<Rest>
+        : Value extends `\r${infer Rest}`
+          ? TrimMediaType<Rest>
+          : Value extends `${infer Rest}\r`
+            ? TrimMediaType<Rest>
+            : Value extends `\n${infer Rest}`
+              ? TrimMediaType<Rest>
+              : Value extends `${infer Rest}\n`
+                ? TrimMediaType<Rest>
+                : Value;
 
 type MediaTypeBody<
   Entry,
@@ -429,9 +447,9 @@ type DirectionalSchemaType<
 > = Schema extends { $ref: infer Ref extends string }
   ? DirectionalSchemaType<ResolveJsonPointer<Document, Ref>, Document, Direction>
   : Schema extends { oneOf: readonly (infer Variant)[] }
-    ? DirectionalSchemaType<Variant, Document, Direction>
+    ? DirectionalSchemaType<Variant, Document, Direction> & SchemaLiteralConstraint<Schema>
     : Schema extends { anyOf: readonly (infer Variant)[] }
-      ? DirectionalSchemaType<Variant, Document, Direction>
+      ? DirectionalSchemaType<Variant, Document, Direction> & SchemaLiteralConstraint<Schema>
       : Schema extends { nullable: true }
         ?
             | DirectionalSchemaType<Omit<Schema, "nullable">, Document, Direction>
@@ -459,6 +477,12 @@ type DirectionalSchemaType<
                   : Schema extends { properties: AnyRecord } | { type: "object" }
                     ? DirectionalObjectType<Schema, Document, Direction>
                     : OpenApiSchemaType<Schema, Document>;
+
+type SchemaLiteralConstraint<Schema> = Schema extends { const: infer Value }
+  ? Value
+  : Schema extends { enum: readonly (infer Value)[] }
+    ? Value
+    : unknown;
 
 type DirectionalArrayType<
   Schema,

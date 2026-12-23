@@ -247,9 +247,13 @@ export function createFoundationSimulationServer<
     app.use(
       express.urlencoded({
         extended: false,
-        verify: (request, _response, body) => {
-          (request as typeof request & { rawUrlEncodedBody?: string }).rawUrlEncodedBody =
-            body.toString("utf8");
+        verify: (request, _response, body, encoding) => {
+          const rawRequest = request as typeof request & {
+            rawUrlEncodedBody?: string;
+            rawUrlEncodedCharset?: string;
+          };
+          rawRequest.rawUrlEncodedBody = new TextDecoder(encoding).decode(body);
+          rawRequest.rawUrlEncodedCharset = encoding;
         },
       }),
     );

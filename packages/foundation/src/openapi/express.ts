@@ -101,7 +101,11 @@ export function readOpenApiRequest(
     cookies: parseCookies(req.headers.cookie),
     body: req.body,
     ...((req as ExpressRequest & { rawUrlEncodedBody?: string }).rawUrlEncodedBody !== undefined
-      ? { rawBody: (req as ExpressRequest & { rawUrlEncodedBody?: string }).rawUrlEncodedBody }
+      ? {
+          rawBody: (req as ExpressRequest & { rawUrlEncodedBody?: string }).rawUrlEncodedBody,
+          rawBodyCharset: (req as ExpressRequest & { rawUrlEncodedCharset?: string })
+            .rawUrlEncodedCharset!,
+        }
       : {}),
     bodyPresent:
       Number(req.headers["content-length"]) > 0 || req.headers["transfer-encoding"] !== undefined,
