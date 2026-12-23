@@ -30,6 +30,7 @@ type ZodTypeAny = z.ZodType;
 
 export interface RawRequestData {
   rawQuery?: string;
+  rawBody?: string;
   params: Record<string, unknown>;
   query: Record<string, unknown>;
   headers: Record<string, unknown>;
@@ -377,7 +378,7 @@ function requestBodySchema(operation: Operation): {
 function parseRequestBody(
   operation: Operation,
   body: { required: boolean; content: Record<string, any> },
-  { body: value, bodyPresent, contentType }: RawRequestData,
+  { body: value, bodyPresent, contentType, rawBody }: RawRequestData,
   compile: CompileRequestSchema,
 ): { success: true; data: unknown } | RequestValidationFailure {
   const selected = selectContent(body.content, contentType);
@@ -422,15 +423,32 @@ function parseRequestBody(
   // Express's JSON parser has already decoded JSON request bodies. Parsing a
   // string again here would change valid JSON string bodies into other values.
   const mediaType = normalizeMediaType(contentType) ?? selected.mediaType;
-  const parsedValue =
-    mediaType.startsWith("multipart/") && Buffer.isBuffer(value)
-      ? parseMultipart(value, contentType, selected.entry.schema, operation.resolveRef)
-      : mediaType === "application/x-www-form-urlencoded" &&
-          value !== null &&
-          typeof value === "object" &&
-          !Array.isArray(value)
-        ? decodeFormValue(value as Record<string, unknown>, selected, operation.resolveRef)
-        : value;
+  let parsedValue: unknown;
+  try {
+    parsedValue =
+      mediaType.startsWith("multipart/") && Buffer.isBuffer(value)
+        ? parseMultipart(value, contentType, selected.entry.schema, operation.resolveRef)
+        : mediaType === "application/x-www-form-urlencoded" && rawBody !== undefined
+          ? decodeFormValue(rawBody, selected, operation.resolveRef)
+          : mediaType === "application/x-www-form-urlencoded" &&
+              value !== null &&
+              typeof value === "object" &&
+              !Array.isArray(value)
+            ? decodeFormValue(value as Record<string, unknown>, selected, operation.resolveRef)
+            : value;
+  } catch (error) {
+    return {
+      success: false,
+      error: new z.ZodError([
+        {
+          code: "custom",
+          input: value,
+          path: [],
+          message: error instanceof Error ? error.message : "Invalid request body",
+        },
+      ]),
+    };
+  }
   const schema = compile(selected.entry.schema, mediaType);
   const result = schema.safeParse(parsedValue);
   return result.success

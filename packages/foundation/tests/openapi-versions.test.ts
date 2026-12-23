@@ -7,6 +7,7 @@ import {
   type OpenApiHandlersFor,
 } from "../src/index.ts";
 import { buildRequestValidators, parseOpenApiSpec } from "../src/openapi/index.ts";
+import type { OpenApiResponseFor } from "../src/openapi/static-types.ts";
 
 const info = { title: "Version tests", version: "1" };
 const integer = { type: "integer" } as const;
@@ -198,6 +199,8 @@ test("infers handler types for QUERY and additional operations with reusable med
   expectTypeOf<Parameters<Handlers["find"]>[0]["body"]>().toEqualTypeOf<
     { readonly limit: number } | string
   >();
+  type FindResponse = Extract<OpenApiResponseFor<typeof document32, "find">, { status: 200 }>;
+  expectTypeOf<FindResponse["json"]>().toEqualTypeOf<{ readonly limit: number }>();
   expectTypeOf<Parameters<Handlers["report"]>[0]["query"]>().toEqualTypeOf<{
     filters: { readonly limit: number };
   }>();
@@ -213,7 +216,8 @@ test("dispatches 3.2 methods and exposes the operation, tags and original docume
   onTestFinished,
 }) => {
   const handlers: OpenApiHandlersFor<typeof document32> = {
-    find: ({ body }) => ({ status: 200, json: body }),
+    find: ({ body }) =>
+      typeof body === "string" ? { status: 200, json: { limit: 0 } } : { status: 200, json: body },
     report: ({ query }, _req, _res, _next, route) => {
       expectTypeOf(route.method).not.toEqualTypeOf<string>();
       expectTypeOf<"query" | "get" | "REPORT" | "propfind">().toExtend<typeof route.method>();

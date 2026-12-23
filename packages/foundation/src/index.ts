@@ -244,7 +244,15 @@ export function createFoundationSimulationServer<
       }),
     );
     app.use(express.json({ type: ["application/json", "application/*+json"], strict: false }));
-    app.use(express.urlencoded({ extended: false }));
+    app.use(
+      express.urlencoded({
+        extended: false,
+        verify: (request, _response, body) => {
+          (request as typeof request & { rawUrlEncodedBody?: string }).rawUrlEncodedBody =
+            body.toString("utf8");
+        },
+      }),
+    );
     app.use(express.text({ type: ["text/*", "application/xml", "application/*+xml"] }));
     app.use(
       express.raw({

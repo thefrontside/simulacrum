@@ -374,12 +374,34 @@ type ContentBody<
   Document,
   Direction extends "request" | "response" = "request",
 > = Content extends AnyRecord
-  ? {
-      [MediaType in keyof Content]: MediaType extends string
-        ? MediaTypeBody<Content[MediaType], Document, MediaType, Direction>
-        : never;
-    }[keyof Content]
+  ? Direction extends "response"
+    ? DefaultResponseBody<Content, Document>
+    : {
+        [MediaType in keyof Content]: MediaType extends string
+          ? MediaTypeBody<Content[MediaType], Document, MediaType, Direction>
+          : never;
+      }[keyof Content]
   : undefined;
+
+type DefaultResponseBody<Content, Document> = {
+  [MediaType in keyof Content]: MediaType extends string
+    ? NormalizeMediaTypeKey<MediaType> extends "application/json"
+      ? MediaTypeBody<Content[MediaType], Document, MediaType, "response">
+      : never
+    : never;
+}[keyof Content] extends infer JsonBody
+  ? [JsonBody] extends [never]
+    ? {
+        [MediaType in keyof Content]: MediaType extends string
+          ? MediaTypeBody<Content[MediaType], Document, MediaType, "response">
+          : never;
+      }[keyof Content]
+    : JsonBody
+  : never;
+
+type NormalizeMediaTypeKey<MediaType extends string> = Lowercase<
+  MediaType extends `${infer Base};${string}` ? Base : MediaType
+>;
 
 type MediaTypeBody<
   Entry,
@@ -406,27 +428,103 @@ type DirectionalSchemaType<
   Direction extends "request" | "response",
 > = Schema extends { $ref: infer Ref extends string }
   ? DirectionalSchemaType<ResolveJsonPointer<Document, Ref>, Document, Direction>
-  : Schema extends { nullable: true }
-    ?
-        | DirectionalSchemaType<Omit<Schema, "nullable">, Document, Direction>
-        | (Document extends { openapi: `3.${1 | 2}.${string}` }
-            ? never
-            : Schema extends { const: unknown } | { enum: readonly unknown[] }
-              ? never
-              : null)
-    : Schema extends { const: infer Value }
-      ? Value
-      : Schema extends { enum: readonly (infer Value)[] }
-        ? Value
-        : Schema extends { allOf: infer Members extends readonly unknown[] }
-          ? DirectionalAllOfType<Members, Document, Direction>
-          : Schema extends { type: readonly (infer Type)[] }
-            ? Type extends "object"
-              ? DirectionalObjectType<Schema, Document, Direction>
-              : SchemaType<Type, Schema, Document>
-            : Schema extends { properties: AnyRecord } | { type: "object" }
-              ? DirectionalObjectType<Schema, Document, Direction>
-              : OpenApiSchemaType<Schema, Document>;
+  : Schema extends { oneOf: readonly (infer Variant)[] }
+    ? DirectionalSchemaType<Variant, Document, Direction>
+    : Schema extends { anyOf: readonly (infer Variant)[] }
+      ? DirectionalSchemaType<Variant, Document, Direction>
+      : Schema extends { nullable: true }
+        ?
+            | DirectionalSchemaType<Omit<Schema, "nullable">, Document, Direction>
+            | (Document extends { openapi: `3.${1 | 2}.${string}` }
+                ? never
+                : Schema extends { const: unknown } | { enum: readonly unknown[] }
+                  ? never
+                  : null)
+        : Schema extends { const: infer Value }
+          ? Value
+          : Schema extends { enum: readonly (infer Value)[] }
+            ? Value
+            : Schema extends { allOf: infer Members extends readonly unknown[] }
+              ? DirectionalAllOfType<Members, Document, Direction>
+              : Schema extends { type: readonly (infer Type)[] }
+                ? Type extends unknown
+                  ? Type extends "object"
+                    ? DirectionalObjectType<Schema, Document, Direction>
+                    : Type extends "array"
+                      ? DirectionalArrayType<Schema, Document, Direction>
+                      : SchemaType<Type, Schema, Document>
+                  : never
+                : Schema extends { type: "array" }
+                  ? DirectionalArrayType<Schema, Document, Direction>
+                  : Schema extends { properties: AnyRecord } | { type: "object" }
+                    ? DirectionalObjectType<Schema, Document, Direction>
+                    : OpenApiSchemaType<Schema, Document>;
+
+type DirectionalArrayType<
+  Schema,
+  Document,
+  Direction extends "request" | "response",
+> = Schema extends { prefixItems: infer Prefix extends readonly unknown[] }
+  ? DirectionalTuple<
+      Prefix,
+      Schema extends { items: infer Rest } ? Rest : true,
+      Schema,
+      Document,
+      Direction
+    >
+  : Schema extends { items: infer Items extends readonly unknown[] }
+    ? DirectionalTuple<
+        Items,
+        Schema extends { additionalItems: infer Rest } ? Rest : true,
+        Schema,
+        Document,
+        Direction
+      >
+    : Schema extends { items: infer Item }
+      ? DirectionalSchemaType<Item, Document, Direction>[]
+      : unknown[];
+
+type DirectionalTuple<
+  Prefix extends readonly unknown[],
+  Rest,
+  Schema,
+  Document,
+  Direction extends "request" | "response",
+  Items extends unknown[] = [],
+  RestItems extends unknown[] = [],
+> = Schema extends { minItems: Items["length"] }
+  ? DirectionalTuple<Prefix, Rest, Omit<Schema, "minItems">, Document, Direction, Items, RestItems>
+  : Schema extends { maxItems: Items["length"] }
+    ? AllowedTupleLength<Schema, Items>
+    : Prefix extends readonly [infer Head, ...infer Tail]
+      ?
+          | AllowedTupleLength<Schema, Items>
+          | DirectionalTuple<
+              Tail,
+              Rest,
+              Schema,
+              Document,
+              Direction,
+              [...Items, DirectionalSchemaType<Head, Document, Direction>],
+              RestItems
+            >
+      : Rest extends false
+        ? AllowedTupleLength<Schema, Items>
+        : Schema extends { minItems: number } | { maxItems: number }
+          ? RestItems["length"] extends 32
+            ? [...Items, ...DirectionalSchemaType<Rest, Document, Direction>[]]
+            :
+                | AllowedTupleLength<Schema, Items>
+                | DirectionalTuple<
+                    [],
+                    Rest,
+                    Schema,
+                    Document,
+                    Direction,
+                    [...Items, DirectionalSchemaType<Rest, Document, Direction>],
+                    [...RestItems, unknown]
+                  >
+          : [...Items, ...DirectionalSchemaType<Rest, Document, Direction>[]];
 
 type DirectionalObjectType<
   Schema,
@@ -460,14 +558,25 @@ type IsExcludedDirectionalProperty<
   Document,
   Direction extends "request" | "response",
 > = Property extends { $ref: infer Ref extends string }
-  ? IsExcludedDirectionalProperty<ResolveJsonPointer<Document, Ref>, Document, Direction>
-  : Direction extends "request"
-    ? Property extends { readOnly: true }
-      ? true
-      : false
-    : Property extends { writeOnly: true }
-      ? true
+  ? PropertyHasLocalDirectionalFlag<Property, Direction> extends true
+    ? true
+    : IsExcludedDirectionalProperty<ResolveJsonPointer<Document, Ref>, Document, Direction>
+  : PropertyHasLocalDirectionalFlag<Property, Direction> extends true
+    ? true
+    : Property extends { allOf: readonly (infer Member)[] }
+      ? IsExcludedDirectionalProperty<Member, Document, Direction>
       : false;
+
+type PropertyHasLocalDirectionalFlag<
+  Property,
+  Direction extends "request" | "response",
+> = Direction extends "request"
+  ? Property extends { readOnly: true }
+    ? true
+    : false
+  : Property extends { writeOnly: true }
+    ? true
+    : false;
 
 type DirectionalRequiredProperties<
   Properties extends AnyRecord,
@@ -500,13 +609,9 @@ type DirectionalPropertyType<
   Document,
   Direction extends "request" | "response",
 > = Direction extends "request"
-  ? Property extends { readOnly: true }
+  ? IsExcludedDirectionalProperty<Property, Document, "request"> extends true
     ? unknown
-    : Property extends { $ref: infer Ref extends string }
-      ? ResolveJsonPointer<Document, Ref> extends { readOnly: true }
-        ? unknown
-        : DirectionalSchemaType<Property, Document, Direction>
-      : DirectionalSchemaType<Property, Document, Direction>
+    : DirectionalSchemaType<Property, Document, Direction>
   : DirectionalSchemaType<Property, Document, Direction>;
 
 type Digit = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;

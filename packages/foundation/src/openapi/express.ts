@@ -100,6 +100,9 @@ export function readOpenApiRequest(
     headers: normalizeHeaders(req.headers),
     cookies: parseCookies(req.headers.cookie),
     body: req.body,
+    ...((req as ExpressRequest & { rawUrlEncodedBody?: string }).rawUrlEncodedBody !== undefined
+      ? { rawBody: (req as ExpressRequest & { rawUrlEncodedBody?: string }).rawUrlEncodedBody }
+      : {}),
     bodyPresent:
       Number(req.headers["content-length"]) > 0 || req.headers["transfer-encoding"] !== undefined,
     contentType: req.headers["content-type"],

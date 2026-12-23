@@ -1,4 +1,4 @@
-import type { SelectedContent } from "../media.ts";
+import { isJsonMediaType, type SelectedContent } from "../media.ts";
 import { resolveObjectReference, type OpenApiRefResolver } from "../references.ts";
 import { arrayDelimiter } from "./parameters.ts";
 
@@ -43,14 +43,14 @@ export function decodeFormValue(
     const encoding = selected.entry.encoding?.[name];
     const hint = valueHints?.[name];
     const isArray = schemaRequiresArray(property, resolveRef) || Array.isArray(hint);
-    if (isArray && encoding?.explode === false) {
+    if (encoded && isArray && encoding?.explode === false) {
       const delimiter = arrayDelimiter(encoding.style ?? "form");
       result[name] = values.flatMap((value) => {
         // A literal delimiter separates items; an encoded delimiter belongs to
         // an item and must remain escaped until after the split.
         const splitPattern =
           encoded && delimiter === " "
-            ? /(?:\+|%20)/i
+            ? /(?: |\+|%20)/i
             : encoded && delimiter === "|"
               ? /(?:\||%7c)/i
               : delimiter;
@@ -92,61 +92,120 @@ function coerceFormValue(value: string | undefined, hint: unknown): unknown {
   return value;
 }
 
+type ClassificationContext = {
+  activeArray: Set<object>;
+  cyclicArray: Set<object>;
+  completedArray: WeakMap<object, boolean>;
+  activeNull: Set<object>;
+  cyclicNull: Set<object>;
+  completedNull: WeakMap<object, boolean>;
+};
+
+function classificationContext(): ClassificationContext {
+  return {
+    activeArray: new Set(),
+    cyclicArray: new Set(),
+    completedArray: new WeakMap(),
+    activeNull: new Set(),
+    cyclicNull: new Set(),
+    completedNull: new WeakMap(),
+  };
+}
+
 function schemaRequiresArray(
   schema: unknown,
   resolveRef: OpenApiRefResolver | undefined,
-  seen = new Set<object>(),
+  context = classificationContext(),
 ): boolean {
   const resolved = resolveObjectReference(schema, resolveRef);
-  if (!resolved || typeof resolved !== "object" || seen.has(resolved)) return false;
-  const nextSeen = new Set(seen);
-  nextSeen.add(resolved);
+  if (!resolved || typeof resolved !== "object") return false;
+  const cached = context.completedArray.get(resolved);
+  if (cached !== undefined) return cached;
+  if (context.activeArray.has(resolved)) {
+    for (const active of context.activeArray) context.cyclicArray.add(active);
+    return false;
+  }
+  context.activeArray.add(resolved);
   const definition = resolved as Record<string, any>;
-  let directlyRequiresArray = definition.type === "array";
-  if (Array.isArray(definition.type)) {
-    const alternatives = definition.type.filter((alternative: unknown) => alternative !== "null");
-    directlyRequiresArray =
-      alternatives.length > 0 &&
-      alternatives.every((alternative: unknown) => alternative === "array");
+  const wasCyclic = context.cyclicArray.has(resolved);
+  let result = false;
+  try {
+    let directlyRequiresArray = definition.type === "array";
+    if (Array.isArray(definition.type)) {
+      const alternatives = definition.type.filter((alternative: unknown) => alternative !== "null");
+      directlyRequiresArray =
+        alternatives.length > 0 &&
+        alternatives.every((alternative: unknown) => alternative === "array");
+    }
+    if (directlyRequiresArray) {
+      result = true;
+      return result;
+    }
+    let allOfRequiresArray = false;
+    if (Array.isArray(definition.allOf)) {
+      allOfRequiresArray = definition.allOf.some((branch: unknown) =>
+        schemaRequiresArray(branch, resolveRef, context),
+      );
+    }
+    for (const keyword of ["anyOf", "oneOf"]) {
+      const branches = definition[keyword];
+      if (!Array.isArray(branches)) continue;
+      const nonNullBranches = branches.filter(
+        (branch: unknown) => !isNullSchema(branch, resolveRef, context),
+      );
+      if (
+        nonNullBranches.length > 0 &&
+        nonNullBranches.every((branch: unknown) => schemaRequiresArray(branch, resolveRef, context))
+      ) {
+        result = true;
+        break;
+      }
+    }
+    if (!result) result = allOfRequiresArray;
+    return result;
+  } finally {
+    context.activeArray.delete(resolved);
+    if (!wasCyclic && !context.cyclicArray.has(resolved)) {
+      // Cache only completed acyclic classifications. A cycle's result depends
+      // on the active ancestor path and must not poison a sibling branch.
+      context.completedArray.set(resolved, result);
+    }
   }
-  if (directlyRequiresArray) return true;
-  let allOfRequiresArray = false;
-  if (Array.isArray(definition.allOf)) {
-    allOfRequiresArray = definition.allOf.some((branch: unknown) =>
-      schemaRequiresArray(branch, resolveRef, nextSeen),
-    );
-  }
-  for (const keyword of ["anyOf", "oneOf"]) {
-    const branches = definition[keyword];
-    if (!Array.isArray(branches)) continue;
-    const nonNullBranches = branches.filter((branch: unknown) => !isNullSchema(branch, resolveRef));
-    if (
-      nonNullBranches.length > 0 &&
-      nonNullBranches.every((branch: unknown) => schemaRequiresArray(branch, resolveRef, nextSeen))
-    )
-      return true;
-  }
-  return allOfRequiresArray;
 }
 
 function isNullSchema(
   schema: unknown,
   resolveRef: OpenApiRefResolver | undefined,
-  seen = new Set<object>(),
+  context: ClassificationContext,
 ): boolean {
   const resolved = resolveObjectReference(schema, resolveRef);
-  if (!resolved || typeof resolved !== "object" || seen.has(resolved)) return false;
-  const nextSeen = new Set(seen);
-  nextSeen.add(resolved);
+  if (!resolved || typeof resolved !== "object") return false;
+  const cached = context.completedNull.get(resolved);
+  if (cached !== undefined) return cached;
+  if (context.activeNull.has(resolved)) {
+    for (const active of context.activeNull) context.cyclicNull.add(active);
+    return false;
+  }
+  context.activeNull.add(resolved);
   const definition = resolved as Record<string, any>;
-  if (definition.type === "null") return true;
-  if (Array.isArray(definition.type)) {
-    return definition.type.length === 1 && definition.type[0] === "null";
+  const wasCyclic = context.cyclicNull.has(resolved);
+  let result = false;
+  try {
+    if (definition.type === "null") result = true;
+    else if (Array.isArray(definition.type)) {
+      result = definition.type.length === 1 && definition.type[0] === "null";
+    } else if (Array.isArray(definition.allOf)) {
+      result = definition.allOf.some((branch: unknown) =>
+        isNullSchema(branch, resolveRef, context),
+      );
+    }
+    return result;
+  } finally {
+    context.activeNull.delete(resolved);
+    if (!wasCyclic && !context.cyclicNull.has(resolved)) {
+      context.completedNull.set(resolved, result);
+    }
   }
-  if (Array.isArray(definition.allOf)) {
-    return definition.allOf.some((branch: unknown) => isNullSchema(branch, resolveRef, nextSeen));
-  }
-  return false;
 }
 
 export function parseMultipart(
@@ -172,10 +231,13 @@ export function parseMultipart(
     const name = headers.match(/name="([^"]+)"/i)?.[1];
     if (!name) continue;
     const filename = headers.match(/filename="([^"]*)"/i)?.[1];
+    const partContentType = headers.match(/content-type:\s*([^\r\n]+)/i)?.[1];
     const item =
       filename !== undefined
-        ? { filename, contentType: headers.match(/content-type:\s*([^\r\n]+)/i)?.[1], data: body }
-        : body.toString("utf8");
+        ? { filename, contentType: partContentType, data: body }
+        : partContentType && isJsonMediaType(partContentType)
+          ? JSON.parse(body.toString("utf8"))
+          : body.toString("utf8");
     const properties = objectSchema?.properties;
     const propertySchema =
       properties && Object.hasOwn(properties, name)
