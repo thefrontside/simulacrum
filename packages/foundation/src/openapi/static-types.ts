@@ -416,13 +416,17 @@ type DirectionalSchemaType<
             : Schema extends { const: unknown } | { enum: readonly unknown[] }
               ? never
               : null)
-    : Schema extends { type: readonly (infer Type)[] }
-      ? Type extends "object"
-        ? DirectionalObjectType<Schema, Document, Direction>
-        : SchemaType<Type, Schema, Document>
-      : Schema extends { properties: AnyRecord } | { type: "object" }
-        ? DirectionalObjectType<Schema, Document, Direction>
-        : OpenApiSchemaType<Schema, Document>;
+    : Schema extends { const: infer Value }
+      ? Value
+      : Schema extends { enum: readonly (infer Value)[] }
+        ? Value
+        : Schema extends { type: readonly (infer Type)[] }
+          ? Type extends "object"
+            ? DirectionalObjectType<Schema, Document, Direction>
+            : SchemaType<Type, Schema, Document>
+          : Schema extends { properties: AnyRecord } | { type: "object" }
+            ? DirectionalObjectType<Schema, Document, Direction>
+            : OpenApiSchemaType<Schema, Document>;
 
 type DirectionalObjectType<
   Schema,
@@ -463,7 +467,7 @@ type DirectionalRequiredProperties<
     ? never
     : Name extends RequiredPropertyNames<Schema>
       ? Name
-      : never]-?: DirectionalSchemaType<Properties[Name], Document, Direction>;
+      : never]-?: DirectionalPropertyType<Properties[Name], Document, Direction>;
 };
 
 type DirectionalOptionalProperties<
@@ -476,8 +480,22 @@ type DirectionalOptionalProperties<
     ? Name extends ExcludedDirectionalProperties<Properties, Direction>
       ? Name
       : never
-    : Name]?: DirectionalSchemaType<Properties[Name], Document, Direction>;
+    : Name]?: DirectionalPropertyType<Properties[Name], Document, Direction>;
 };
+
+type DirectionalPropertyType<
+  Property,
+  Document,
+  Direction extends "request" | "response",
+> = Direction extends "request"
+  ? Property extends { readOnly: true }
+    ? unknown
+    : Property extends { $ref: infer Ref extends string }
+      ? ResolveJsonPointer<Document, Ref> extends { readOnly: true }
+        ? unknown
+        : DirectionalSchemaType<Property, Document, Direction>
+      : DirectionalSchemaType<Property, Document, Direction>
+  : DirectionalSchemaType<Property, Document, Direction>;
 
 type Digit = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 type NumericString<Value> = Value extends `${infer Status extends number}` ? Status : never;

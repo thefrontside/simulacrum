@@ -472,6 +472,51 @@ test("sends form mocks and uses concrete media types for response ranges", async
               },
             },
             "/range": { get: { responses: { 200: { content: { "application/*": { schema } } } } } },
+            "/comma": {
+              get: {
+                responses: {
+                  200: {
+                    content: {
+                      "application/x-www-form-urlencoded": {
+                        schema: {
+                          type: "object",
+                          required: ["tags"],
+                          properties: {
+                            tags: {
+                              type: "array",
+                              minItems: 1,
+                              maxItems: 1,
+                              items: { type: "string" },
+                            },
+                          },
+                        },
+                        encoding: { tags: { explode: false } },
+                        examples: { comma: { dataValue: { tags: ["a,b"] } } },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            "/xml": {
+              get: {
+                responses: {
+                  200: {
+                    content: {
+                      "application/xml": {
+                        schema: { type: "string", pattern: "^<root>.*</root>$" },
+                        examples: {
+                          xml: {
+                            dataValue: "<root>source</root>",
+                            serializedValue: "<root>wire</root>",
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
             "/unsupported": {
               get: {
                 responses: {
@@ -495,6 +540,13 @@ test("sends form mocks and uses concrete media types for response ranges", async
   const form = await fetch(base + "/form");
   expect(form.headers.get("content-type")).toContain("application/x-www-form-urlencoded");
   expect(await form.text()).toBe("count=7&words=a+b&words=%2B");
+  const comma = await fetch(base + "/comma");
+  expect(comma.status).toBe(200);
+  expect(await comma.text()).toBe("tags=a%2Cb");
+  const xml = await fetch(base + "/xml");
+  expect(xml.status).toBe(200);
+  expect(xml.headers.get("content-type")).toContain("application/xml");
+  expect(await xml.text()).toBe("<root>wire</root>");
   const json = await fetch(base + "/range");
   expect(json.headers.get("content-type")).toContain("application/json");
   expect(await json.json()).toEqual(schema.const);

@@ -6,6 +6,7 @@ import { createOpenApiRefResolver, resolveObjectReference } from "./references.t
 import { isJsonMediaType, normalizeMediaType, streamingFeature } from "./media.ts";
 import { defaultResponseStatus, selectResponse, selectResponseContent } from "./response.ts";
 import { createSchemaSampler, type MockSchemaOptions, type PathParams } from "./mock-sampler.ts";
+import { decodeFormValue } from "./wire/body.ts";
 
 type MockExample = { mock: unknown; serialized?: string };
 type MockResponse = MockExample & { status: number; contentType?: string };
@@ -88,6 +89,15 @@ function prepareMockResponse(
   function responseFor(example: MockExample): MockResponse {
     const serialized =
       example.serialized ?? serializeMock(example.mock, contentType, entry.encoding);
+    if (
+      validator &&
+      normalizeMediaType(contentType) === "application/x-www-form-urlencoded" &&
+      serialized !== undefined &&
+      !validator.safeParse(decodeFormValue(serialized, mediaType!, resolveRef, example.mock))
+        .success
+    ) {
+      throw new Error("Serialized form response does not satisfy its schema");
+    }
     return {
       status: statusCode,
       contentType,
@@ -104,12 +114,17 @@ function prepareMockResponse(
     )) {
       if (validator && !validator.safeParse(example.mock).success) continue;
       try {
-        // Non-JSON serializedValue cannot be trusted merely because its
-        // associated dataValue passed validation. Serialize the validated value
-        // ourselves so the wire representation corresponds to that value.
-        return responseFor(
-          validator && !isJsonMediaType(contentType) ? { mock: example.mock } : example,
-        );
+        if (
+          validator &&
+          !isJsonMediaType(contentType) &&
+          example.serialized !== undefined &&
+          !validator.safeParse(example.serialized).success
+        ) {
+          // If the serialized representation is not itself accepted by the
+          // schema (as with form-encoded objects), derive it from dataValue.
+          return responseFor({ mock: example.mock });
+        }
+        return responseFor(example);
       } catch {
         // Another example may provide a supported wire representation.
       }
@@ -176,7 +191,9 @@ function serializeMock(
     if (!value || typeof value !== "object" || Array.isArray(value) || Buffer.isBuffer(value)) {
       throw new Error("Form response mocks require an object or a serialized example");
     }
-    const form = new URLSearchParams();
+    const form: string[] = [];
+    const encodeComponent = (value: string) =>
+      new URLSearchParams([["", value]]).toString().slice(1);
     for (const [name, field] of Object.entries(value)) {
       const values = (Array.isArray(field) ? field : [field]).map((item) => {
         if (item === null) return "";
@@ -190,10 +207,15 @@ function serializeMock(
           `Unsupported form encoding style for response field ${name}: ${rule.style}`,
         );
       }
-      if (rule?.explode === false) form.append(name, values.join(","));
-      else for (const item of values) form.append(name, item);
+      if (rule?.explode === false) {
+        form.push(`${encodeComponent(name)}=${values.map(encodeComponent).join(",")}`);
+      } else {
+        for (const item of values) {
+          form.push(`${encodeComponent(name)}=${encodeComponent(item)}`);
+        }
+      }
     }
-    return form.toString();
+    return form.join("&");
   }
   if (typeof value === "string" || Buffer.isBuffer(value)) return undefined;
   if (value === null || typeof value === "number" || typeof value === "boolean")

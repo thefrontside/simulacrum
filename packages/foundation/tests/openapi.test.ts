@@ -1492,6 +1492,8 @@ describe("OpenAPI request and schema support", () => {
                     properties: {
                       id: { type: "integer", readOnly: true },
                       password: { type: "string", writeOnly: true },
+                      mode: { type: ["string", "number"], const: "fixed" },
+                      state: { type: ["string", "number"], enum: ["ready", 1] },
                     },
                   },
                 },
@@ -1524,7 +1526,9 @@ describe("OpenAPI request and schema support", () => {
     type Response = Awaited<ReturnType<Handler>>;
     expectTypeOf<null>().toMatchTypeOf<Request["body"]>();
     expectTypeOf<NonNullable<Request["body"]>["password"]>().toEqualTypeOf<string>();
-    expectTypeOf<NonNullable<Request["body"]>["id"]>().toEqualTypeOf<number | undefined>();
+    expectTypeOf<NonNullable<Request["body"]>["id"]>().toEqualTypeOf<unknown>();
+    expectTypeOf<NonNullable<Request["body"]>["mode"]>().toEqualTypeOf<"fixed" | undefined>();
+    expectTypeOf<NonNullable<Request["body"]>["state"]>().toEqualTypeOf<"ready" | 1 | undefined>();
     expectTypeOf<{
       status: 200;
       json: { id: number; password?: string };
@@ -1644,7 +1648,11 @@ describe("OpenAPI request and schema support", () => {
                 flags: {
                   allOf: [{ type: "array", items: { type: "string" } }, { minItems: 1 }],
                 },
+                mixed: {
+                  anyOf: [{ type: "array", items: { type: "string" } }, { type: "string" }],
+                },
               },
+              additionalProperties: { type: "array", items: { type: "integer" } },
             },
             encoding: {
               tags: { explode: false, style: "form" },
@@ -1661,13 +1669,27 @@ describe("OpenAPI request and schema support", () => {
       query: {},
       headers: {},
       cookies: {},
-      body: { name: "test", count: "3", tags: "4,5", flags: "a,b" },
+      body: {
+        name: "test",
+        count: "3",
+        tags: "4,5",
+        flags: "a,b",
+        mixed: "x,y",
+        toString: "8",
+      },
       contentType: "application/x-www-form-urlencoded; charset=utf-8",
     });
 
     expect(result?.success).toBe(true);
     if (result?.success)
-      expect(result.data.body).toEqual({ name: "test", count: 3, tags: [4, 5], flags: ["a", "b"] });
+      expect(result.data.body).toEqual({
+        name: "test",
+        count: 3,
+        tags: [4, 5],
+        flags: ["a", "b"],
+        mixed: "x,y",
+        toString: [8],
+      });
   });
 
   test("rejects a request body with a declared but unsupported content type", () => {
