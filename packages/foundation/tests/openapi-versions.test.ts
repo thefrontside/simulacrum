@@ -124,8 +124,21 @@ const document32 = {
         operationId: "find",
         summary: "Search",
         tags: ["search"],
-        requestBody: { required: true, content: jsonContent },
-        responses: { 200: { content: jsonContent } },
+        requestBody: {
+          required: true,
+          content: {
+            ...jsonContent,
+            "text/plain": { schema: { type: "string" } },
+          },
+        },
+        responses: {
+          200: {
+            content: {
+              ...jsonContent,
+              "text/plain": { schema: { type: "string" } },
+            },
+          },
+        },
       },
       additionalOperations: {
         REPORT: {
@@ -182,9 +195,9 @@ const document32 = {
 
 test("infers handler types for QUERY and additional operations with reusable media types", () => {
   type Handlers = Required<OpenApiHandlersFor<typeof document32>>;
-  expectTypeOf<Parameters<Handlers["find"]>[0]["body"]>().toEqualTypeOf<{
-    readonly limit: number;
-  }>();
+  expectTypeOf<Parameters<Handlers["find"]>[0]["body"]>().toEqualTypeOf<
+    { readonly limit: number } | string
+  >();
   expectTypeOf<Parameters<Handlers["report"]>[0]["query"]>().toEqualTypeOf<{
     filters: { readonly limit: number };
   }>();

@@ -374,13 +374,11 @@ type ContentBody<
   Document,
   Direction extends "request" | "response" = "request",
 > = Content extends AnyRecord
-  ? "application/json" extends keyof Content
-    ? MediaTypeBody<Content["application/json"], Document, "application/json", Direction>
-    : {
-        [MediaType in keyof Content]: MediaType extends string
-          ? MediaTypeBody<Content[MediaType], Document, MediaType, Direction>
-          : never;
-      }[keyof Content]
+  ? {
+      [MediaType in keyof Content]: MediaType extends string
+        ? MediaTypeBody<Content[MediaType], Document, MediaType, Direction>
+        : never;
+    }[keyof Content]
   : undefined;
 
 type MediaTypeBody<
@@ -420,13 +418,15 @@ type DirectionalSchemaType<
       ? Value
       : Schema extends { enum: readonly (infer Value)[] }
         ? Value
-        : Schema extends { type: readonly (infer Type)[] }
-          ? Type extends "object"
-            ? DirectionalObjectType<Schema, Document, Direction>
-            : SchemaType<Type, Schema, Document>
-          : Schema extends { properties: AnyRecord } | { type: "object" }
-            ? DirectionalObjectType<Schema, Document, Direction>
-            : OpenApiSchemaType<Schema, Document>;
+        : Schema extends { allOf: infer Members extends readonly unknown[] }
+          ? DirectionalAllOfType<Members, Document, Direction>
+          : Schema extends { type: readonly (infer Type)[] }
+            ? Type extends "object"
+              ? DirectionalObjectType<Schema, Document, Direction>
+              : SchemaType<Type, Schema, Document>
+            : Schema extends { properties: AnyRecord } | { type: "object" }
+              ? DirectionalObjectType<Schema, Document, Direction>
+              : OpenApiSchemaType<Schema, Document>;
 
 type DirectionalObjectType<
   Schema,
@@ -444,18 +444,30 @@ type DirectionalObjectType<
     >
   : AdditionalProperties<Schema, Document>;
 
-type ExcludedDirectionalProperties<
-  Properties extends AnyRecord,
+type DirectionalAllOfType<
+  Members extends readonly unknown[],
+  Document,
   Direction extends "request" | "response",
-> = {
-  [Name in keyof Properties]: Direction extends "request"
-    ? Properties[Name] extends { readOnly: true }
-      ? Name
-      : never
-    : Properties[Name] extends { writeOnly: true }
-      ? Name
-      : never;
-}[keyof Properties];
+> = Members extends readonly [infer Head, ...infer Rest]
+  ? DirectionalSchemaType<Head, Document, Direction> &
+      DirectionalAllOfType<Rest, Document, Direction>
+  : Members extends readonly []
+    ? unknown
+    : DirectionalSchemaType<Members[number], Document, Direction>;
+
+type IsExcludedDirectionalProperty<
+  Property,
+  Document,
+  Direction extends "request" | "response",
+> = Property extends { $ref: infer Ref extends string }
+  ? IsExcludedDirectionalProperty<ResolveJsonPointer<Document, Ref>, Document, Direction>
+  : Direction extends "request"
+    ? Property extends { readOnly: true }
+      ? true
+      : false
+    : Property extends { writeOnly: true }
+      ? true
+      : false;
 
 type DirectionalRequiredProperties<
   Properties extends AnyRecord,
@@ -463,11 +475,11 @@ type DirectionalRequiredProperties<
   Document,
   Direction extends "request" | "response",
 > = {
-  [Name in keyof Properties as Name extends ExcludedDirectionalProperties<Properties, Direction>
-    ? never
-    : Name extends RequiredPropertyNames<Schema>
-      ? Name
-      : never]-?: DirectionalPropertyType<Properties[Name], Document, Direction>;
+  [Name in keyof Properties as Name extends RequiredPropertyNames<Schema>
+    ? IsExcludedDirectionalProperty<Properties[Name], Document, Direction> extends true
+      ? never
+      : Name
+    : never]-?: DirectionalPropertyType<Properties[Name], Document, Direction>;
 };
 
 type DirectionalOptionalProperties<
@@ -477,7 +489,7 @@ type DirectionalOptionalProperties<
   Direction extends "request" | "response",
 > = {
   [Name in keyof Properties as Name extends RequiredPropertyNames<Schema>
-    ? Name extends ExcludedDirectionalProperties<Properties, Direction>
+    ? IsExcludedDirectionalProperty<Properties[Name], Document, Direction> extends true
       ? Name
       : never
     : Name]?: DirectionalPropertyType<Properties[Name], Document, Direction>;

@@ -15,6 +15,7 @@ export function decodeFormValue(
   const form = new Map<string, string[]>();
   if (typeof raw === "string") {
     for (const pair of raw.split("&")) {
+      if (pair === "") continue;
       const separator = pair.indexOf("=");
       const name = decodeFormComponent(separator < 0 ? pair : pair.slice(0, separator));
       const value = separator < 0 ? "" : pair.slice(separator + 1);
@@ -44,16 +45,23 @@ export function decodeFormValue(
     const isArray = schemaRequiresArray(property, resolveRef) || Array.isArray(hint);
     if (isArray && encoding?.explode === false) {
       const delimiter = arrayDelimiter(encoding.style ?? "form");
-      result[name] = values.flatMap((value) =>
-        value
-          .split(delimiter)
-          .map((item, index) =>
-            coerceFormValue(
-              encoded ? decodeFormComponent(item) : item,
-              Array.isArray(hint) ? hint[index] : undefined,
-            ),
+      result[name] = values.flatMap((value) => {
+        // A literal delimiter separates items; an encoded delimiter belongs to
+        // an item and must remain escaped until after the split.
+        const splitPattern =
+          encoded && delimiter === " "
+            ? /(?:\+|%20)/i
+            : encoded && delimiter === "|"
+              ? /(?:\||%7c)/i
+              : delimiter;
+        const items = value.split(splitPattern);
+        return items.map((item, index) =>
+          coerceFormValue(
+            encoded ? decodeFormComponent(item) : item,
+            Array.isArray(hint) ? hint[index] : undefined,
           ),
-      );
+        );
+      });
     } else {
       const decoded = encoded ? values.map(decodeFormComponent) : values;
       result[name] =
@@ -91,37 +99,52 @@ function schemaRequiresArray(
 ): boolean {
   const resolved = resolveObjectReference(schema, resolveRef);
   if (!resolved || typeof resolved !== "object" || seen.has(resolved)) return false;
-  seen.add(resolved);
+  const nextSeen = new Set(seen);
+  nextSeen.add(resolved);
   const definition = resolved as Record<string, any>;
-  if (definition.type === "array") return true;
+  let directlyRequiresArray = definition.type === "array";
   if (Array.isArray(definition.type)) {
     const alternatives = definition.type.filter((alternative: unknown) => alternative !== "null");
-    return (
+    directlyRequiresArray =
       alternatives.length > 0 &&
-      alternatives.every((alternative: unknown) => alternative === "array")
-    );
+      alternatives.every((alternative: unknown) => alternative === "array");
   }
+  if (directlyRequiresArray) return true;
+  let allOfRequiresArray = false;
   if (Array.isArray(definition.allOf)) {
-    return definition.allOf.some((branch: unknown) =>
-      schemaRequiresArray(branch, resolveRef, seen),
+    allOfRequiresArray = definition.allOf.some((branch: unknown) =>
+      schemaRequiresArray(branch, resolveRef, nextSeen),
     );
   }
   for (const keyword of ["anyOf", "oneOf"]) {
     const branches = definition[keyword];
     if (!Array.isArray(branches)) continue;
-    const nonNullBranches = branches.filter(
-      (branch: unknown) =>
-        !(
-          branch &&
-          typeof branch === "object" &&
-          "type" in branch &&
-          (branch as any).type === "null"
-        ),
-    );
-    return (
+    const nonNullBranches = branches.filter((branch: unknown) => !isNullSchema(branch, resolveRef));
+    if (
       nonNullBranches.length > 0 &&
-      nonNullBranches.every((branch: unknown) => schemaRequiresArray(branch, resolveRef, seen))
-    );
+      nonNullBranches.every((branch: unknown) => schemaRequiresArray(branch, resolveRef, nextSeen))
+    )
+      return true;
+  }
+  return allOfRequiresArray;
+}
+
+function isNullSchema(
+  schema: unknown,
+  resolveRef: OpenApiRefResolver | undefined,
+  seen = new Set<object>(),
+): boolean {
+  const resolved = resolveObjectReference(schema, resolveRef);
+  if (!resolved || typeof resolved !== "object" || seen.has(resolved)) return false;
+  const nextSeen = new Set(seen);
+  nextSeen.add(resolved);
+  const definition = resolved as Record<string, any>;
+  if (definition.type === "null") return true;
+  if (Array.isArray(definition.type)) {
+    return definition.type.length === 1 && definition.type[0] === "null";
+  }
+  if (Array.isArray(definition.allOf)) {
+    return definition.allOf.some((branch: unknown) => isNullSchema(branch, resolveRef, nextSeen));
   }
   return false;
 }
@@ -153,10 +176,12 @@ export function parseMultipart(
       filename !== undefined
         ? { filename, contentType: headers.match(/content-type:\s*([^\r\n]+)/i)?.[1], data: body }
         : body.toString("utf8");
-    const property = resolveObjectReference(objectSchema?.properties?.[name], resolveRef) as
-      | Record<string, any>
-      | undefined;
-    if (property?.type === "array") {
+    const properties = objectSchema?.properties;
+    const propertySchema =
+      properties && Object.hasOwn(properties, name)
+        ? properties[name]
+        : objectSchema?.additionalProperties;
+    if (schemaRequiresArray(propertySchema, resolveRef)) {
       const items = result[name];
       if (Array.isArray(items)) items.push(item);
       else result[name] = [item];

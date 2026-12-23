@@ -1382,6 +1382,37 @@ describe("OpenAPI request and schema support", () => {
             },
           },
         },
+        201: {
+          content: {
+            "application/x-www-form-urlencoded": {
+              schema: { type: "object", additionalProperties: false },
+            },
+          },
+        },
+        202: {
+          content: {
+            "application/x-www-form-urlencoded": {
+              schema: {
+                type: "object",
+                required: ["tags"],
+                properties: { tags: { type: "array", items: { type: "string" } } },
+              },
+              encoding: { tags: { style: "spaceDelimited", explode: false } },
+            },
+          },
+        },
+        203: {
+          content: {
+            "application/x-www-form-urlencoded": {
+              schema: {
+                type: "object",
+                required: ["tags"],
+                properties: { tags: { type: "array", items: { type: "string" } } },
+              },
+              encoding: { tags: { style: "pipeDelimited", explode: false } },
+            },
+          },
+        },
       },
     });
     expect(
@@ -1390,6 +1421,18 @@ describe("OpenAPI request and schema support", () => {
     expect(
       validators.validateResponse("active=bad", 200, "application/x-www-form-urlencoded").success,
     ).toBe(false);
+    expect(validators.validateResponse("", 201, "application/x-www-form-urlencoded").success).toBe(
+      true,
+    );
+    expect(
+      validators.validateResponse("tags=a+b", 202, "application/x-www-form-urlencoded").success,
+    ).toBe(true);
+    expect(
+      validators.validateResponse("tags=a%20b", 202, "application/x-www-form-urlencoded").success,
+    ).toBe(true);
+    expect(
+      validators.validateResponse("tags=a%7Cb", 203, "application/x-www-form-urlencoded").success,
+    ).toBe(true);
     expect(validators.validateResponse("utf8", 200, 'text/plain; charset="UTF-8"')).toEqual({
       success: true,
     });
@@ -1414,6 +1457,13 @@ describe("OpenAPI request and schema support", () => {
               properties: {
                 files: { type: "array", items: { type: "string", format: "binary" } },
                 counts: { type: "array", items: { type: "integer" } },
+                nullableFiles: {
+                  type: ["array", "null"],
+                  items: { type: "string", format: "binary" },
+                },
+                composed: {
+                  allOf: [{ type: "array", items: { type: "string" } }, { minItems: 1 }],
+                },
               },
             },
           },
@@ -1430,7 +1480,7 @@ describe("OpenAPI request and schema support", () => {
       ),
       fileBytes,
       Buffer.from(
-        '\r\n--part\r\nContent-Disposition: form-data; name="counts"\r\n\r\n1\r\n--part\r\nContent-Disposition: form-data; name="counts"\r\n\r\n2\r\n--part--\r\n',
+        '\r\n--part\r\nContent-Disposition: form-data; name="counts"\r\n\r\n1\r\n--part\r\nContent-Disposition: form-data; name="counts"\r\n\r\n2\r\n--part\r\nContent-Disposition: form-data; name="nullableFiles"; filename="nullable.bin"\r\n\r\nnullable\r\n--part\r\nContent-Disposition: form-data; name="composed"\r\n\r\nvalue\r\n--part--\r\n',
       ),
     ]);
     expect(
@@ -1447,6 +1497,14 @@ describe("OpenAPI request and schema support", () => {
       data: {
         body: {
           counts: [1, 2],
+          nullableFiles: [
+            {
+              filename: "nullable.bin",
+              contentType: undefined,
+              data: Buffer.from("nullable"),
+            },
+          ],
+          composed: ["value"],
           files: [
             {
               filename: "file.bin",
@@ -1477,6 +1535,11 @@ describe("OpenAPI request and schema support", () => {
 
   test("infers directional schema properties and schema-less media types", () => {
     const document = {
+      components: {
+        schemas: {
+          ReadOnlyId: { type: "integer", readOnly: true },
+        },
+      },
       paths: {
         "/items": {
           post: {
@@ -1488,12 +1551,13 @@ describe("OpenAPI request and schema support", () => {
                   schema: {
                     type: ["object", "null"],
                     additionalProperties: true,
-                    required: ["id", "password"],
+                    required: ["id", "password", "referencedId"],
                     properties: {
                       id: { type: "integer", readOnly: true },
                       password: { type: "string", writeOnly: true },
                       mode: { type: ["string", "number"], const: "fixed" },
                       state: { type: ["string", "number"], enum: ["ready", 1] },
+                      referencedId: { $ref: "#/components/schemas/ReadOnlyId" },
                     },
                   },
                 },
@@ -1529,6 +1593,10 @@ describe("OpenAPI request and schema support", () => {
     expectTypeOf<NonNullable<Request["body"]>["id"]>().toEqualTypeOf<unknown>();
     expectTypeOf<NonNullable<Request["body"]>["mode"]>().toEqualTypeOf<"fixed" | undefined>();
     expectTypeOf<NonNullable<Request["body"]>["state"]>().toEqualTypeOf<"ready" | 1 | undefined>();
+    expectTypeOf<NonNullable<Request["body"]>["referencedId"]>().toEqualTypeOf<
+      unknown | undefined
+    >();
+    expectTypeOf<{}>().toMatchTypeOf<Pick<NonNullable<Request["body"]>, "referencedId">>();
     expectTypeOf<{
       status: 200;
       json: { id: number; password?: string };
