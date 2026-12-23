@@ -459,7 +459,12 @@ test("sends form mocks and uses concrete media types for response ranges", async
                     content: {
                       "application/x-www-form-urlencoded": {
                         schema,
-                        examples: { form: { dataValue: schema.const } },
+                        examples: {
+                          form: {
+                            dataValue: schema.const,
+                            serializedValue: "count=999&words=wrong",
+                          },
+                        },
                       },
                     },
                   },

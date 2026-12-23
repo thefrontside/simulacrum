@@ -408,20 +408,76 @@ type DirectionalSchemaType<
   Direction extends "request" | "response",
 > = Schema extends { $ref: infer Ref extends string }
   ? DirectionalSchemaType<ResolveJsonPointer<Document, Ref>, Document, Direction>
-  : Schema extends { properties: infer Properties extends AnyRecord }
-    ? Omit<
-        OpenApiSchemaType<Schema, Document>,
-        {
-          [Name in keyof Properties]: Direction extends "request"
-            ? Properties[Name] extends { readOnly: true }
-              ? Name
-              : never
-            : Properties[Name] extends { writeOnly: true }
-              ? Name
-              : never;
-        }[keyof Properties]
-      >
-    : OpenApiSchemaType<Schema, Document>;
+  : Schema extends { nullable: true }
+    ?
+        | DirectionalSchemaType<Omit<Schema, "nullable">, Document, Direction>
+        | (Document extends { openapi: `3.${1 | 2}.${string}` }
+            ? never
+            : Schema extends { const: unknown } | { enum: readonly unknown[] }
+              ? never
+              : null)
+    : Schema extends { type: readonly (infer Type)[] }
+      ? Type extends "object"
+        ? DirectionalObjectType<Schema, Document, Direction>
+        : SchemaType<Type, Schema, Document>
+      : Schema extends { properties: AnyRecord } | { type: "object" }
+        ? DirectionalObjectType<Schema, Document, Direction>
+        : OpenApiSchemaType<Schema, Document>;
+
+type DirectionalObjectType<
+  Schema,
+  Document,
+  Direction extends "request" | "response",
+> = Schema extends { properties: infer Properties extends AnyRecord }
+  ? Simplify<
+      DirectionalRequiredProperties<Properties, Schema, Document, Direction> &
+        DirectionalOptionalProperties<Properties, Schema, Document, Direction> &
+        AdditionalProperties<
+          Schema,
+          Document,
+          DirectionalSchemaType<Properties[keyof Properties], Document, Direction>
+        >
+    >
+  : AdditionalProperties<Schema, Document>;
+
+type ExcludedDirectionalProperties<
+  Properties extends AnyRecord,
+  Direction extends "request" | "response",
+> = {
+  [Name in keyof Properties]: Direction extends "request"
+    ? Properties[Name] extends { readOnly: true }
+      ? Name
+      : never
+    : Properties[Name] extends { writeOnly: true }
+      ? Name
+      : never;
+}[keyof Properties];
+
+type DirectionalRequiredProperties<
+  Properties extends AnyRecord,
+  Schema,
+  Document,
+  Direction extends "request" | "response",
+> = {
+  [Name in keyof Properties as Name extends ExcludedDirectionalProperties<Properties, Direction>
+    ? never
+    : Name extends RequiredPropertyNames<Schema>
+      ? Name
+      : never]-?: DirectionalSchemaType<Properties[Name], Document, Direction>;
+};
+
+type DirectionalOptionalProperties<
+  Properties extends AnyRecord,
+  Schema,
+  Document,
+  Direction extends "request" | "response",
+> = {
+  [Name in keyof Properties as Name extends RequiredPropertyNames<Schema>
+    ? Name extends ExcludedDirectionalProperties<Properties, Direction>
+      ? Name
+      : never
+    : Name]?: DirectionalSchemaType<Properties[Name], Document, Direction>;
+};
 
 type Digit = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 type NumericString<Value> = Value extends `${infer Status extends number}` ? Status : never;

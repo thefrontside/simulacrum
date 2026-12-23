@@ -29,14 +29,39 @@ export function decodeFormValue(
       resolveRef,
     ) as Record<string, any> | undefined;
     const encoding = selected.entry.encoding?.[name];
-    if (property?.type === "array" && encoding?.explode === false) {
+    const isArray = schemaIncludesType(property, "array", resolveRef);
+    if (isArray && encoding?.explode === false) {
       const delimiter = arrayDelimiter(encoding.style ?? "form");
       result[name] = values.flatMap((value) => value.split(delimiter));
     } else {
-      result[name] = property?.type === "array" || values.length > 1 ? values : values[0];
+      result[name] = isArray || values.length > 1 ? values : values[0];
     }
   }
   return result;
+}
+
+function schemaIncludesType(
+  schema: unknown,
+  type: string,
+  resolveRef: OpenApiRefResolver | undefined,
+  seen = new Set<object>(),
+): boolean {
+  const resolved = resolveObjectReference(schema, resolveRef);
+  if (!resolved || typeof resolved !== "object" || seen.has(resolved)) return false;
+  seen.add(resolved);
+  const definition = resolved as Record<string, any>;
+  if (
+    definition.type === type ||
+    (Array.isArray(definition.type) && definition.type.includes(type))
+  )
+    return true;
+  return ["allOf", "anyOf", "oneOf"].some(
+    (keyword) =>
+      Array.isArray(definition[keyword]) &&
+      definition[keyword].some((branch: unknown) =>
+        schemaIncludesType(branch, type, resolveRef, seen),
+      ),
+  );
 }
 
 export function parseMultipart(

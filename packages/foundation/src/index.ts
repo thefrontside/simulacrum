@@ -526,7 +526,7 @@ export function createFoundationSimulationServer<
         }
         await checkTypeOutputPaths(outputPaths);
 
-        await Promise.all(
+        const results = await Promise.allSettled(
           documents.map(({ document }, index) =>
             generateOpenApiTypes(document, {
               ...options,
@@ -534,6 +534,10 @@ export function createFoundationSimulationServer<
             }),
           ),
         );
+        const failure = results.find(
+          (result): result is PromiseRejectedResult => result.status === "rejected",
+        );
+        if (failure) throw failure.reason;
       },
       listen: async (...listenArgs: Parameters<typeof genericAppServer.listen> | undefined[]) => {
         if (openApi.registrationError) throw openApi.registrationError.cause;

@@ -1486,7 +1486,9 @@ describe("OpenAPI request and schema support", () => {
               content: {
                 "application/json": {
                   schema: {
-                    type: "object",
+                    type: ["object", "null"],
+                    additionalProperties: true,
+                    required: ["id", "password"],
                     properties: {
                       id: { type: "integer", readOnly: true },
                       password: { type: "string", writeOnly: true },
@@ -1501,6 +1503,8 @@ describe("OpenAPI request and schema support", () => {
                   "application/json": {
                     schema: {
                       type: "object",
+                      additionalProperties: true,
+                      required: ["id", "password"],
                       properties: {
                         id: { type: "integer", readOnly: true },
                         password: { type: "string", writeOnly: true },
@@ -1518,8 +1522,13 @@ describe("OpenAPI request and schema support", () => {
     type Handler = NonNullable<OpenApiHandlersFor<typeof document>["save"]>;
     type Request = Parameters<Handler>[0];
     type Response = Awaited<ReturnType<Handler>>;
-    expectTypeOf<Request["body"]>().toEqualTypeOf<{ readonly password?: string }>();
-    expectTypeOf<{ status: 200; json: { id?: number } }>().toMatchTypeOf<Response>();
+    expectTypeOf<null>().toMatchTypeOf<Request["body"]>();
+    expectTypeOf<NonNullable<Request["body"]>["password"]>().toEqualTypeOf<string>();
+    expectTypeOf<NonNullable<Request["body"]>["id"]>().toEqualTypeOf<number | undefined>();
+    expectTypeOf<{
+      status: 200;
+      json: { id: number; password?: string };
+    }>().toMatchTypeOf<Response>();
     expectTypeOf<{ status: 200; json: { password: string } }>().not.toMatchTypeOf<Response>();
     expectTypeOf<{ status: 201; json: string }>().toMatchTypeOf<Response>();
   });
@@ -1631,10 +1640,16 @@ describe("OpenAPI request and schema support", () => {
               properties: {
                 name: { type: "string" },
                 count: { type: "integer" },
-                tags: { type: "array", items: { type: "integer" } },
+                tags: { type: ["array", "null"], items: { type: "integer" } },
+                flags: {
+                  allOf: [{ type: "array", items: { type: "string" } }, { minItems: 1 }],
+                },
               },
             },
-            encoding: { tags: { explode: false, style: "form" } },
+            encoding: {
+              tags: { explode: false, style: "form" },
+              flags: { explode: false, style: "form" },
+            },
           },
         },
       },
@@ -1646,12 +1661,13 @@ describe("OpenAPI request and schema support", () => {
       query: {},
       headers: {},
       cookies: {},
-      body: { name: "test", count: "3", tags: "4,5" },
+      body: { name: "test", count: "3", tags: "4,5", flags: "a,b" },
       contentType: "application/x-www-form-urlencoded; charset=utf-8",
     });
 
     expect(result?.success).toBe(true);
-    if (result?.success) expect(result.data.body).toEqual({ name: "test", count: 3, tags: [4, 5] });
+    if (result?.success)
+      expect(result.data.body).toEqual({ name: "test", count: 3, tags: [4, 5], flags: ["a", "b"] });
   });
 
   test("rejects a request body with a declared but unsupported content type", () => {

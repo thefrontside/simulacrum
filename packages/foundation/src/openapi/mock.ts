@@ -104,7 +104,12 @@ function prepareMockResponse(
     )) {
       if (validator && !validator.safeParse(example.mock).success) continue;
       try {
-        return responseFor(example);
+        // Non-JSON serializedValue cannot be trusted merely because its
+        // associated dataValue passed validation. Serialize the validated value
+        // ourselves so the wire representation corresponds to that value.
+        return responseFor(
+          validator && !isJsonMediaType(contentType) ? { mock: example.mock } : example,
+        );
       } catch {
         // Another example may provide a supported wire representation.
       }
