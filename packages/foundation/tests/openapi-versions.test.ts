@@ -467,7 +467,17 @@ test("sends form mocks and uses concrete media types for response ranges", async
               },
             },
             "/range": { get: { responses: { 200: { content: { "application/*": { schema } } } } } },
-            "/unsupported": { get: { responses: { 200: { content: { "image/*": { schema } } } } } },
+            "/unsupported": {
+              get: {
+                responses: {
+                  200: {
+                    content: {
+                      "image/*": { schema: { type: "string", const: "pixels" } },
+                    },
+                  },
+                },
+              },
+            },
           },
         },
         handlers: () => ({}),
@@ -484,10 +494,9 @@ test("sends form mocks and uses concrete media types for response ranges", async
   expect(json.headers.get("content-type")).toContain("application/json");
   expect(await json.json()).toEqual(schema.const);
   const unsupported = await fetch(base + "/unsupported");
-  expect(unsupported.status).toBe(500);
-  expect(await unsupported.json()).toMatchObject({
-    error: expect.stringContaining("No supported concrete mock response type for image/*"),
-  });
+  expect(unsupported.status).toBe(200);
+  expect(unsupported.headers.get("content-type")).toContain("image/png");
+  expect(await unsupported.text()).toBe("pixels");
 });
 
 test("requires streaming bodies and honors the actual content type under media ranges", async ({

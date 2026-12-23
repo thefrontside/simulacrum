@@ -369,29 +369,59 @@ type ResponsesOf<Operation> = Operation extends {
   ? Responses
   : {};
 
-type ContentBody<Content, Document> = Content extends AnyRecord
+type ContentBody<
+  Content,
+  Document,
+  Direction extends "request" | "response" = "request",
+> = Content extends AnyRecord
   ? "application/json" extends keyof Content
-    ? MediaTypeBody<Content["application/json"], Document>
+    ? MediaTypeBody<Content["application/json"], Document, "application/json", Direction>
     : {
-          [MediaType in keyof Content]: MediaType extends `application/${string}+json`
-            ? MediaTypeBody<Content[MediaType], Document>
-            : never;
-        }[keyof Content] extends infer JsonBody
-      ? [JsonBody] extends [never]
-        ? Content[keyof Content] extends infer Entry
-          ? MediaTypeBody<Entry, Document>
-          : undefined
-        : JsonBody
-      : undefined
+        [MediaType in keyof Content]: MediaType extends string
+          ? MediaTypeBody<Content[MediaType], Document, MediaType, Direction>
+          : never;
+      }[keyof Content]
   : undefined;
 
-type MediaTypeBody<Entry, Document> = Entry extends { $ref: infer Ref extends string }
-  ? MediaTypeBody<ResolveJsonPointer<Document, Ref>, Document>
+type MediaTypeBody<
+  Entry,
+  Document,
+  MediaType extends string = string,
+  Direction extends "request" | "response" = "request",
+> = Entry extends {
+  $ref: infer Ref extends string;
+}
+  ? MediaTypeBody<ResolveJsonPointer<Document, Ref>, Document, MediaType, Direction>
   : Entry extends { schema: infer Schema }
-    ? OpenApiSchemaType<Schema, Document>
+    ? DirectionalSchemaType<Schema, Document, Direction>
     : Entry extends { example: infer Example }
       ? Example
-      : undefined;
+      : MediaType extends `text/${string}`
+        ? string
+        : MediaType extends `image/${string}` | `audio/${string}` | `video/${string}`
+          ? Uint8Array
+          : unknown;
+
+type DirectionalSchemaType<
+  Schema,
+  Document,
+  Direction extends "request" | "response",
+> = Schema extends { $ref: infer Ref extends string }
+  ? DirectionalSchemaType<ResolveJsonPointer<Document, Ref>, Document, Direction>
+  : Schema extends { properties: infer Properties extends AnyRecord }
+    ? Omit<
+        OpenApiSchemaType<Schema, Document>,
+        {
+          [Name in keyof Properties]: Direction extends "request"
+            ? Properties[Name] extends { readOnly: true }
+              ? Name
+              : never
+            : Properties[Name] extends { writeOnly: true }
+              ? Name
+              : never;
+        }[keyof Properties]
+      >
+    : OpenApiSchemaType<Schema, Document>;
 
 type Digit = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 type NumericString<Value> = Value extends `${infer Status extends number}` ? Status : never;
@@ -433,7 +463,7 @@ type ResponseBodyForEntry<Entry, Document> = Entry extends {
 }
   ? ResponseBodyForEntry<ResolveJsonPointer<Document, Ref>, Document>
   : Entry extends { content: infer Content }
-    ? ContentBody<Content, Document>
+    ? ContentBody<Content, Document, "response">
     : undefined;
 
 type ParametersOf<Operation> = Operation extends {
@@ -465,9 +495,9 @@ type ResolvedParameter<Parameter, Document> = Parameter extends {
   : Parameter;
 
 type ParameterSchema<Parameter, Document> = Parameter extends { schema: infer Schema }
-  ? OpenApiSchemaType<Schema, Document>
+  ? DirectionalSchemaType<Schema, Document, "request">
   : Parameter extends { content: infer Content }
-    ? ContentBody<Content, Document>
+    ? ContentBody<Content, Document, "request">
     : unknown;
 
 // Distribute over individual parameters before filtering by location.
@@ -512,8 +542,8 @@ type RequestBodyOf<Operation, Document> = Operation extends {
 }
   ? ResolvedParameter<RequestBody, Document> extends { content: infer Content }
     ? ResolvedParameter<RequestBody, Document> extends { required: true }
-      ? ContentBody<Content, Document>
-      : ContentBody<Content, Document> | undefined
+      ? ContentBody<Content, Document, "request">
+      : ContentBody<Content, Document, "request"> | undefined
     : undefined
   : undefined;
 

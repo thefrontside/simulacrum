@@ -785,8 +785,16 @@ describe("OpenAPI request and schema support", () => {
     const schema = {
       $ref: "https://example.test/shared/base.json",
       type: "object",
-      required: ["item"],
-      properties: { item: { $ref: "./types/item.json" } },
+      required: ["item", "nested"],
+      properties: {
+        item: { $ref: "./types/item.json" },
+        nested: {
+          $id: "./schemas/nested.json",
+          type: "object",
+          required: ["item"],
+          properties: { item: { $ref: "../types/item.json" } },
+        },
+      },
     };
     const operation: Operation = {
       operationId: undefined,
@@ -803,7 +811,10 @@ describe("OpenAPI request and schema support", () => {
     };
 
     const { mock } = createMockResponseGenerator(mockFaker, operation, document)(200);
-    expect(mock).toEqual({ item: "from-referring-document" });
+    expect(mock).toEqual({
+      item: "from-referring-document",
+      nested: { item: "from-referring-document" },
+    });
   });
 
   test("only warns about missing responses for OpenAPI 3.0 operations", () => {
@@ -1179,6 +1190,46 @@ describe("OpenAPI request and schema support", () => {
     expect(validators.safeParse({ ...input, query: { extra: "1" } }).success).toBe(false);
   });
 
+  test("decodes exploded matrix objects and preserves nullable array values", () => {
+    const validators = buildRequestValidators({
+      method: "get",
+      operationId: "decodeParameters",
+      path: "/{filter}/{ids}",
+      parameters: [
+        {
+          name: "filter",
+          in: "path",
+          style: "matrix",
+          explode: true,
+          schema: {
+            type: "object",
+            properties: { color: { type: "string" }, size: { type: "string" } },
+            required: ["color", "size"],
+          },
+        },
+        {
+          name: "ids",
+          in: "path",
+          schema: { type: ["array", "null"], items: { type: "integer" } },
+        },
+      ],
+      responses: {},
+    });
+    expect(
+      validators.safeParse({
+        params: { filter: ";color=red;size=large", ids: null },
+        query: {},
+        headers: {},
+        cookies: {},
+        body: undefined,
+        contentType: undefined,
+      }),
+    ).toMatchObject({
+      success: true,
+      data: { params: { filter: { color: "red", size: "large" }, ids: null } },
+    });
+  });
+
   test("collects extra query parameters into the free-form object", () => {
     const validators = buildRequestValidators({
       method: "get",
@@ -1424,6 +1475,55 @@ describe("OpenAPI request and schema support", () => {
     expectTypeOf<404>().not.toMatchTypeOf<Range["status"]>();
   });
 
+  test("infers directional schema properties and schema-less media types", () => {
+    const document = {
+      paths: {
+        "/items": {
+          post: {
+            operationId: "save",
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      id: { type: "integer", readOnly: true },
+                      password: { type: "string", writeOnly: true },
+                    },
+                  },
+                },
+              },
+            },
+            responses: {
+              200: {
+                content: {
+                  "application/json": {
+                    schema: {
+                      type: "object",
+                      properties: {
+                        id: { type: "integer", readOnly: true },
+                        password: { type: "string", writeOnly: true },
+                      },
+                    },
+                  },
+                },
+              },
+              201: { content: { "text/plain": {} } },
+            },
+          },
+        },
+      },
+    } as const;
+    type Handler = NonNullable<OpenApiHandlersFor<typeof document>["save"]>;
+    type Request = Parameters<Handler>[0];
+    type Response = Awaited<ReturnType<Handler>>;
+    expectTypeOf<Request["body"]>().toEqualTypeOf<{ readonly password?: string }>();
+    expectTypeOf<{ status: 200; json: { id?: number } }>().toMatchTypeOf<Response>();
+    expectTypeOf<{ status: 200; json: { password: string } }>().not.toMatchTypeOf<Response>();
+    expectTypeOf<{ status: 201; json: string }>().toMatchTypeOf<Response>();
+  });
+
   test("infers rest tuple bounds, nullable enums and response precedence", () => {
     type Tuple = OpenApiSchemaType<{
       type: "array";
@@ -1528,8 +1628,13 @@ describe("OpenAPI request and schema support", () => {
             schema: {
               type: "object",
               required: ["name"],
-              properties: { name: { type: "string" }, count: { type: "integer" } },
+              properties: {
+                name: { type: "string" },
+                count: { type: "integer" },
+                tags: { type: "array", items: { type: "integer" } },
+              },
             },
+            encoding: { tags: { explode: false, style: "form" } },
           },
         },
       },
@@ -1541,12 +1646,12 @@ describe("OpenAPI request and schema support", () => {
       query: {},
       headers: {},
       cookies: {},
-      body: { name: "test", count: "3" },
+      body: { name: "test", count: "3", tags: "4,5" },
       contentType: "application/x-www-form-urlencoded; charset=utf-8",
     });
 
     expect(result?.success).toBe(true);
-    if (result?.success) expect(result.data.body).toEqual({ name: "test", count: 3 });
+    if (result?.success) expect(result.data.body).toEqual({ name: "test", count: 3, tags: [4, 5] });
   });
 
   test("rejects a request body with a declared but unsupported content type", () => {

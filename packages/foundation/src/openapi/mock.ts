@@ -151,6 +151,10 @@ function concreteMockContentType(mediaType: string): string {
   const normalized = normalizeMediaType(mediaType);
   if (normalized === "*/*" || normalized === "application/*") return "application/json";
   if (normalized === "text/*") return "text/plain";
+  if (normalized === "image/*") return "image/png";
+  if (normalized === "audio/*") return "audio/mpeg";
+  if (normalized === "video/*") return "video/mp4";
+  if (normalized === "font/*") return "font/woff";
   if (!normalized || normalized.includes("*")) {
     throw new Error(`No supported concrete mock response type for ${mediaType}`);
   }

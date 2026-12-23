@@ -92,7 +92,15 @@ function wireIssuePaths(issues: z.core.$ZodIssue[]): (string | number)[][] {
         issue.path.filter((segment): segment is string | number => typeof segment !== "symbol"),
       ];
     }
-    if (issue.code === "invalid_union") return issue.errors.flatMap(wireIssuePaths);
+    if (issue.code === "invalid_union")
+      return issue.errors.flatMap((branch) =>
+        wireIssuePaths(branch).map((path) => [
+          ...issue.path.filter(
+            (segment): segment is string | number => typeof segment !== "symbol",
+          ),
+          ...path,
+        ]),
+      );
     return [];
   });
 }

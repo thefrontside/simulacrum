@@ -73,7 +73,7 @@ export function readParameterValue(
 
   if (schema?.type === "array") {
     if (Array.isArray(raw)) return raw;
-    if (raw === undefined) return undefined;
+    if (raw === undefined || raw === null) return raw;
     if (explode && style === "form") return [raw];
     return splitValue(raw, style === "label" && explode ? "." : arrayDelimiter(style));
   }

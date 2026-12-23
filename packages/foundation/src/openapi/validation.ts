@@ -425,7 +425,12 @@ function parseRequestBody(
   const parsedValue =
     mediaType.startsWith("multipart/") && Buffer.isBuffer(value)
       ? parseMultipart(value, contentType, selected.entry.schema, operation.resolveRef)
-      : value;
+      : mediaType === "application/x-www-form-urlencoded" &&
+          value !== null &&
+          typeof value === "object" &&
+          !Array.isArray(value)
+        ? decodeFormValue(value as Record<string, unknown>, selected, operation.resolveRef)
+        : value;
   const schema = compile(selected.entry.schema, mediaType);
   const result = schema.safeParse(parsedValue);
   return result.success

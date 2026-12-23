@@ -3,7 +3,7 @@ import { resolveObjectReference, type OpenApiRefResolver } from "../references.t
 import { arrayDelimiter } from "./parameters.ts";
 
 export function decodeFormValue(
-  raw: string,
+  raw: string | Record<string, unknown>,
   selected: SelectedContent,
   resolveRef: OpenApiRefResolver | undefined,
 ) {
@@ -11,10 +11,16 @@ export function decodeFormValue(
     | Record<string, any>
     | undefined;
   const form = new Map<string, string[]>();
-  for (const [name, value] of new URLSearchParams(raw)) {
-    const values = form.get(name);
-    if (values) values.push(value);
-    else form.set(name, [value]);
+  if (typeof raw === "string") {
+    for (const [name, value] of new URLSearchParams(raw)) {
+      const values = form.get(name);
+      if (values) values.push(value);
+      else form.set(name, [value]);
+    }
+  } else {
+    for (const [name, field] of Object.entries(raw)) {
+      form.set(name, (Array.isArray(field) ? field : [field]).map(String));
+    }
   }
   const result: Record<string, unknown> = Object.create(null);
   for (const [name, values] of form) {

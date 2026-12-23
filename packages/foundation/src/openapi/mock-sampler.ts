@@ -752,6 +752,7 @@ function rebaseSchemaReferences(schema: unknown, baseUri: string | undefined): u
   const source = schema as Record<string, unknown>;
   const scopedBaseUri = resolveSchemaBaseUri(source.$id, baseUri);
   const rebased = { ...source };
+  if (typeof source.$id === "string" && scopedBaseUri) rebased.$id = scopedBaseUri;
   for (const keyword of ["$ref", "$dynamicRef"]) {
     const ref = source[keyword];
     if (typeof ref !== "string" || !scopedBaseUri) continue;
