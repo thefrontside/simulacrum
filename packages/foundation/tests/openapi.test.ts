@@ -1607,6 +1607,28 @@ describe("OpenAPI request and schema support", () => {
     expectTypeOf<Extract<PaddedResponse, { status: 200 }>["json"]>().toEqualTypeOf<{
       id: number;
     }>();
+    const validators = createOperationValidators({
+      operationId: "padded",
+      method: "get",
+      path: "/",
+      parameters: [],
+      responses: {
+        200: {
+          content: {
+            "\u00a0 application/json \ufeff": {
+              schema: {
+                type: "object",
+                required: ["id"],
+                properties: { id: { type: "integer" } },
+              },
+            },
+            "text/plain": { schema: { type: "string" } },
+          },
+        },
+      },
+    });
+    expect(validators.validateResponse({ id: 7 }, 200).success).toBe(true);
+    expect(validators.validateResponse("not JSON", 200).success).toBe(false);
   });
 
   test("infers directional schema properties and schema-less media types", () => {
