@@ -43,11 +43,19 @@ node --import tsx ./start.ts
 This is a base simulator which wires together a few libraries to create a foundation where we may incrementally improve and make the simulating an endpoint more dynamic. It uses the following libraries which you may also refer to their docs as required.
 
 - [express](https://expressjs.com/) for API route handling
-- [openapi-backend](https://openapistack.co/docs/openapi-backend/intro/) to bootstrap and ensure the supplied OpenAPI specification's contract
+- local route-scoped reference resolution for OpenAPI `$ref` references
+- [Zod](https://zod.dev/) for request and response validation derived from the supplied OpenAPI specification
+- [Faker](https://fakerjs.dev/) with OpenAPI schema constraints for generating responses for unimplemented operations
 - [starfx](https://starfx.bower.sh/) for handling the simulation state and side-effects (such as firing off webhooks and inter-simulation communication)
   - [effection](https://frontside.com/effection) used internally in starfx to handle events, side-effects and communication through structured concurrency
 
-The Foundation simulator serves an HTML status page at `/` that lists routes and recent requests. If the simulated API already handles `/`, set `simulationContextPage` to another path. `GET /_simulation/state` returns `{ type: "snapshot", state }` with the full store state, including `state.simulationRoutes` and `state.simulationLogs`. The `/_simulation/events` WebSocket sends the same snapshot on connect and coalesces subsequent state changes into live updates. Custom pages and local tools can use these diagnostics endpoints directly.
+The foundation dashboard at `/_simulation` lists routes and recent requests. Foundation also serves it at `/` by default. The machine-readable route inventory is available at `/_simulation/info` by default. Each route includes a detail URL under `/_simulation/<METHOD>/<route-path>` with its I/O contract when available. OpenAPI operation details link to the source document under `/_simulation/specs/<id>`. API responses advertise the inventory with a `Link` header using `rel="describedby"`; the header is exposed to browser clients through CORS.
+
+When several handlers register the same method and path, the inventory keeps one entry and includes a `fallbackCount`. The detail URL shows the first registration at the top level and includes a `fallbacks` array with later registrations and their available contracts in dispatch order. A later registration can respond if preceding handlers call `next()`.
+
+`GET /_simulation/state` returns `{ type: "snapshot", state }` with the full store state, including `state.simulationRoutes` and `state.simulationLogs`. The `/_simulation/events` WebSocket sends the same snapshot on connect and coalesces subsequent state changes into live updates. Custom pages and local tools can use these diagnostics endpoints directly.
+
+OpenAPI 3.0, 3.1, and 3.2 documents can drive routing, request/response validation, and automatic mocks. Security requirements in the document are intentionally not enforced because exposing normally protected data is useful when simulating an API.
 
 See the `./example` and `./tests` folders for integrated examples along with the API reference below. Additionally, other simulators within the monorepo and `@simulacrum` namespace are being built atop this foundation.
 
@@ -107,13 +115,58 @@ schema. The CLI and config schema use the same field validators, and Router infe
 
 Pass a port number that may be used instead of the default, `9000`.
 
+### `simulationContextPage`
+
+An additional URL for the HTML dashboard. It defaults to `/`. The dashboard and its JSON and WebSocket endpoints are available under `/_simulation`.
+
+### `routeContracts`
+
+Declare descriptive Zod I/O schemas for non-OpenAPI routes, keyed by `method:/express-route` (for example, `"get:/health"`). These are exposed through the route detail endpoint so frontend developers and tools can inspect the route's I/O. The route handler remains responsible for runtime validation; OpenAPI routes continue to use the configured OAS validators.
+
 ### `serveJsonFiles`
 
 This takes a path pointing to a directory of JSON files. It is the quickest method to get started and will establish routes for each JSON file based on the directory and filename. The primary use case and API method is `GET` requests.
 
 ### `openapi`
 
-If the API that is being simulated maintains an OpenAPI 3.0 specification, the simulator can use that to define routes, provide mock data (contained within the specification), validate payloads and responses, and establish handlers for custom route handling.
+The simulator supports OpenAPI 3.0.x, 3.1.x, and 3.2.x documents for routing, mock responses, request and response validation, and custom handlers. It checks the parts of the contract used by the simulator and does not validate the entire OpenAPI document.
+
+Use separate `openapi` entries with their own `apiRoot` to serve multiple versions together. An array in one entry’s `document` merges fragments of a single specification. OpenAPI 3.0 uses `nullable` and boolean exclusive bounds. For 3.1 and 3.2, include `"null"` in the allowed types and use numeric exclusive bounds.
+
+Use `as const satisfies OpenApiDocument` to check a TypeScript document while preserving literal types for handler inference.
+
+OpenAPI 3.2 documents can use the following features.
+
+- Declare `QUERY` with the `query` field. Use `additionalOperations` for methods such as `REPORT`. The simulator warns at startup and skips methods the current Node HTTP server cannot route.
+- A parameter with `in: "querystring"` consumes the entire query string. For a parameter named `filters`, the handler receives the decoded value in `parsed.query.filters`. Declare one media type in `content`, such as `application/x-www-form-urlencoded` or `application/json`. For JSON, percent-encode the entire JSON value. Combining this parameter with individual query parameters fails at startup.
+- `$self` sets the document base URI. Request bodies, responses, and parameters can reference `components.mediaTypes`. Load external documents before passing the specification to the simulator.
+- Mocks support `dataValue` and `serializedValue`. For serialized JSON the simulator checks the decoded value and sends the original text.
+- Use a custom Express handler for streaming responses. Automatic mocks return a diagnostic for streaming media types and `itemSchema`. Automatic validation warns and skips unsupported streaming content. Handlers can stream directly with `res.write()`.
+
+Routes without a handler generate schema-valid mocks by default. Set `additionalOptions.responseForUnhandledRoutes: "examples"` on an OpenAPI entry to try documented examples first. The simulator checks media-type examples before examples and defaults from the schema. It uses only examples that pass validation when a schema example is available. In generated mode, it tries those examples if generation fails. A response with examples and no schema can still use its example. If neither source yields a valid response, the simulator returns a JSON error with the operation, response status, and failing schema paths.
+
+Handler-backed routes can use `OpenApiHandler<Body, Status>` when returning `{ status, json }` so TypeScript checks the response body while the simulator still performs runtime validation. For a TypeScript OAS value declared with `as const`, `OpenApiHandlersFor<typeof document>` can infer local component references, nested containers, path-item and operation parameters, optional request bodies, response statuses, and response bodies. A cast remains available when the OAS schema is intentionally inaccurate. Runtime response validation applies to `res.json()`, schema-compatible `res.send()` calls, and one-shot `res.end(chunk)` calls. Streaming writes with `res.write()` are not buffered for validation.
+
+```ts
+import type { OpenApiHandler } from "@simulacrum/foundation-simulator";
+
+type PetList = Array<{ id: number; name: string }>;
+
+const getPets: OpenApiHandler<PetList, 200> = () => ({
+  status: 200,
+  json: [{ id: 1, name: "Garfield" }],
+});
+```
+
+The static inference layer does not inspect YAML or JSON loaded with `JSON.parse`, resolve external files, or model every JSON Schema semantic. Runtime validation warns once when it encounters unsupported schema keywords and tolerates them by default. Set `additionalOptions.strictSchemas: true` to reject values for schemas containing unsupported keywords. `contentEncoding`, `contentMediaType`, and `contentSchema` are treated as non-asserting annotations. Unresolved `$ref`s always reject values. Runtime validation is for simulator contract checks, not a security boundary.
+
+Format checks use built-in best-effort validators by default. If an API server accepts values differently from its declared format, configure `additionalOptions.formatValidators` on that OpenAPI spec. Each entry is keyed by format and either supplies a replacement `(value: string) => boolean` validator or uses `false` to disable that format check. This also lets you validate custom formats. Overrides replace, rather than supplement, the built-in format validator. `formatMinimum`, `formatMaximum`, and their exclusive variants continue to use the built-in date/time comparison behavior for supported formats; a custom validator does not replace those comparisons.
+
+OpenAPI handlers receive the validated `parsed` request as their first argument. Import `ParsedRequestData` to annotate helpers shared across operations. The simulator coerces wire parameters according to their schemas. Invalid requests return 400. Handler responses that fail the selected response definition return 502. Validation issues appear in `err`. A status with no matching exact, range, or default response passes through. Undeclared query parameters return 400 unless the operation declares a free-form query schema. HEAD requests require a HEAD operation. CORS preflight and plain OPTIONS requests without an explicit OPTIONS operation return 204.
+
+Set `additionalOptions.readOnlyInRequests` on an OpenAPI entry to control how request validation handles properties marked `readOnly: true`. The default, `"ignore"`, accepts these fields without validating their values and passes them through to the handler. `"reject"` returns 400 when a request includes one. In both modes, response validation requires read-only fields listed in the schema's `required` array.
+
+The simulator instance also exposes `generateTypes({ outputPath })`. It writes the configured runtime document as a literal TypeScript module, so refs and containers remain available to the static helper types. To check the generated file automatically, set `additionalOptions.generateTypes.outputPath`. Once the listener is up, Foundation compares the fingerprint of the configured document with the generated file and regenerates a missing, stale, or incomplete file. Generation failures are logged so the simulator can keep serving.
 
 ### `extendRouter`
 

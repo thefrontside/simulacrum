@@ -1,6 +1,10 @@
 {
   "$schema": "./node_modules/oxfmt/configuration_schema.json",
-  "ignorePatterns": ["**/dist/**", "**/node_modules/**"],
+  "ignorePatterns": [
+    "**/dist/**",
+    "**/node_modules/**",
+    "packages/foundation/tests/fixtures/openapi-format-parity/*.json"
+  ],
   "sortPackageJson": {
     "sortScripts": true
   }

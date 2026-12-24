@@ -21,6 +21,7 @@ import {
   type GitHubBranch,
   type GitHubAppInstallation,
 } from "./entities.ts";
+import { publicUser } from "../utils.ts";
 
 type ExtendedSchema = ReturnType<typeof inputSchema>;
 type ExtendActions = typeof inputActions;
@@ -54,9 +55,9 @@ export type GitHubAppInstallationWithAccount = Omit<GitHubAppInstallation, "acco
   target_type?: GitHubOrganization["type"];
 };
 
-export type GitHubRepoOwner = Omit<GitHubOrganization, "name" | "email"> & {
-  id: number;
-};
+export type GitHubRepoOwner =
+  | (Omit<GitHubOrganization, "name" | "email"> & { id: number })
+  | Omit<ReturnType<typeof publicUser>, "name" | "email">;
 
 export type GitHubRepositoryWithOrganizationOwner = Omit<GitHubRepository, "id" | "owner"> & {
   id: number;
@@ -159,20 +160,18 @@ const inputSelectors = ({ createSelector, schema }: ExtendSimulationSelectors<Ex
   ) => GitHubRepositoryWithOrganizationOwner[] | undefined = createSelector(
     schema.repositories.selectTableAsList,
     schema.organizations.selectTable,
+    schema.users.selectTable,
     (_: AnyState, org?: string) => org,
-    (allRepos, orgMap, org) => {
+    (allRepos, orgMap, userMap, org) => {
       if (org && !orgMap?.[org]) return undefined;
       const repos = !org ? allRepos : allRepos.filter((r) => r.owner === org);
-      return repos.map((repo) => {
-        const linkedRepo = {
-          ...repo,
-          id: Number(repo.id),
-          owner: { ...orgMap[repo.owner], id: Number(orgMap[repo.owner].id) },
-        };
-        // TODO better option than delete?
-        delete linkedRepo.owner.name;
-        delete linkedRepo.owner.email;
-        return linkedRepo;
+      return repos.flatMap((repo) => {
+        const organization = orgMap[repo.owner];
+        const user = userMap[repo.owner];
+        const owner = organization ?? (user && publicUser(user, "https://api.github.com"));
+        if (!owner) return [];
+        const { name: _name, email: _email, ...account } = owner;
+        return [{ ...repo, id: Number(repo.id), owner: { ...account, id: Number(account.id) } }];
       });
     },
   );
@@ -181,20 +180,21 @@ const inputSelectors = ({ createSelector, schema }: ExtendSimulationSelectors<Ex
     state: AnyState,
     owner: string,
     repo: string,
-    sha_or_path: string,
+    value: string,
+    matchBy?: "path" | "sha",
   ) => GitHubBlob | undefined = createSelector(
     schema.blobs.selectTableAsList,
-    (_state: AnyState, owner: string, repo: string, sha_or_path: string) => ({
-      owner,
-      repo,
-      sha_or_path,
-    }),
-    (blobs, { owner, repo, sha_or_path }) => {
+    (_state: AnyState, owner: string) => owner,
+    (_state: AnyState, _owner: string, repo: string) => repo,
+    (_state: AnyState, _owner: string, _repo: string, shaOrPath: string) => shaOrPath,
+    (_state: AnyState, _owner: string, _repo: string, _value: string, matchBy?: "path" | "sha") =>
+      matchBy,
+    (blobs, owner, repo, value, matchBy) => {
       const blob = blobs.find(
         (blob) =>
           blob.owner === owner &&
           blob.repo === repo &&
-          (blob.path === sha_or_path || blob.sha === sha_or_path),
+          (matchBy ? blob[matchBy] === value : blob.path === value || blob.sha === value),
       );
       return blob;
     },
@@ -203,11 +203,9 @@ const inputSelectors = ({ createSelector, schema }: ExtendSimulationSelectors<Ex
   const getBlobAtOwnerRepo: (state: AnyState, owner: string, repo: string) => GitHubBlob[] =
     createSelector(
       schema.blobs.selectTableAsList,
-      (_state: AnyState, owner: string, repo: string) => ({
-        owner,
-        repo,
-      }),
-      (blobs, { owner, repo }) => {
+      (_state: AnyState, owner: string) => owner,
+      (_state: AnyState, _owner: string, repo: string) => repo,
+      (blobs, owner, repo) => {
         const blob = blobs.filter((blob) => blob.owner === owner && blob.repo === repo);
         return blob;
       },

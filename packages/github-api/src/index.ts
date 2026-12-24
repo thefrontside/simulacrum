@@ -1,8 +1,11 @@
 import { createRequire } from "node:module";
 import {
   createFoundationSimulationServer,
+  type OpenApiHandlersFor,
+  type OpenApiUnhandledResponsePreference,
+  type OpenApiStartupGenerateTypesOptions,
   type SimulationHandlers,
-  type FoundationSimulator,
+  type FoundationSimulatorWithTypeGeneration,
   type SimulationStore as FoundationSimulationStore,
 } from "@simulacrum/foundation-simulator";
 import { foundationCLI } from "@simulacrum/foundation-simulator/cli";
@@ -29,17 +32,24 @@ export const githubCLI: ReturnType<
 
 export type InitialState = GitHubInitialStore;
 
+export type GitHubOpenApiHandlers<RestDocument> = SimulationHandlers &
+  OpenApiHandlersFor<RestDocument>;
+
 type FoundationRouter = Parameters<
   NonNullable<Parameters<typeof createFoundationSimulationServer>[0]["extendRouter"]>
 >[0];
 
-export type GitHubSimulatorArgs = Partial<ModelOf<typeof githubCLI>> & {
+export type GitHubSimulatorArgs<RestDocument = unknown> = Partial<ModelOf<typeof githubCLI>> & {
   initialState?: GitHubInitialStore;
   apiUrl?: string;
   apiSchema?: SchemaFile | string;
+  responseForUnhandledRoutes?: OpenApiUnhandledResponsePreference;
+  generateTypes?: OpenApiStartupGenerateTypesOptions;
   extend?: {
     extendStore?: GitHubExtendStoreInput;
-    openapiHandlers?: (simulationStore: ExtendedSimulationStore) => SimulationHandlers;
+    openapiHandlers?: (
+      simulationStore: ExtendedSimulationStore,
+    ) => GitHubOpenApiHandlers<RestDocument>;
     extendRouter?: (router: FoundationRouter, simulationStore: ExtendedSimulationStore) => void;
   };
 };
@@ -58,9 +68,9 @@ type _GitHubSelectors =
     ? Sel
     : never;
 
-export const simulation = (
-  args: GitHubSimulatorArgs = {},
-): FoundationSimulator<ExtendedSimulationStore> => {
+export const simulation = <RestDocument = unknown>(
+  args: GitHubSimulatorArgs<RestDocument> = {},
+): FoundationSimulatorWithTypeGeneration<ExtendedSimulationStore> => {
   const parsedInitialState = !args?.initialState
     ? undefined
     : gitubInitialStoreSchema.parse(args?.initialState);
@@ -78,6 +88,8 @@ export const simulation = (
       args?.apiUrl ?? "/",
       args?.apiSchema ?? "api.github.com.json",
       args?.extend?.openapiHandlers,
+      args?.generateTypes,
+      args?.responseForUnhandledRoutes,
     ),
   })();
 };

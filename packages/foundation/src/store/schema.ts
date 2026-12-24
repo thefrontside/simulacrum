@@ -1,4 +1,5 @@
 import { createSchema, slice as immerSlice } from "starfx";
+import type { SimulationMethod } from "../methods.ts";
 
 type SimulationSlice = typeof immerSlice;
 export type ExtendSimulationSchema = {
@@ -15,8 +16,11 @@ export interface SimulationLog {
 
 export interface SimulationRoute {
   type: "JSON" | "OpenAPI" | "Explicit";
+  behavior?: "handler-backed" | "oas-generated" | "static-json";
+  operationId?: string;
+  validation?: boolean;
   url: string;
-  method: "get" | "post" | "delete" | "patch";
+  method: SimulationMethod;
   calls: number;
   defaultCode: number;
   responses: number[];

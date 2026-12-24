@@ -17039,6 +17039,16 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "Installation not found",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "x-github": {
@@ -46967,7 +46977,19 @@
             "$ref": "#/components/responses/moved_permanently"
           },
           "404": {
-            "$ref": "#/components/responses/not_found"
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/basic-error"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           }
         },
         "x-github": {

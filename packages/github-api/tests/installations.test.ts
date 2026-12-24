@@ -1,14 +1,10 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { FoundationSimulatorListening } from "@simulacrum/foundation-simulator";
 import { simulation } from "../src/index.ts";
-import type { ExtendedSimulationStore } from "../src/store/index.ts";
-
-let basePort = 3310;
-let host = "http://localhost";
-let url = `${host}:${basePort}`;
 
 describe.sequential("GET repo endpoints", () => {
-  let server: FoundationSimulatorListening<ExtendedSimulationStore>;
+  let server: FoundationSimulatorListening<unknown>;
+  let url: string;
   beforeAll(async () => {
     let app = simulation({
       initialState: {
@@ -19,10 +15,25 @@ describe.sequential("GET repo endpoints", () => {
         blobs: [],
       },
     });
-    server = await app.listen(basePort);
+    server = await app.listen(0);
+    url = `http://localhost:${server.port}`;
   });
   afterAll(async () => {
     await server.ensureClose();
+  });
+
+  it("lists full installation records for the app", async () => {
+    const response = await fetch(`${url}/app/installations`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject([{ account: { login: "lovely-org" }, app_id: 1 }]);
+  });
+
+  it("explains an absent authenticated user", async () => {
+    const response = await fetch(`${url}/user`);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({
+      message: expect.stringContaining("user fixture"),
+    });
   });
 
   describe("/installation/repositories", () => {
@@ -53,6 +64,8 @@ describe.sequential("GET repo endpoints", () => {
     it("handles non-existant org", async () => {
       let request = await fetch(`${url}/orgs/doesnt-exist/installation`);
       expect(request.status).toEqual(404);
+      expect(request.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      expect(await request.text()).toBe("Not Found");
     });
   });
 
@@ -77,6 +90,8 @@ describe.sequential("GET repo endpoints", () => {
     it("handles non-existant repo", async () => {
       let request = await fetch(`${url}/repos/lovely-org/not-awesome-repo/installation`);
       expect(request.status).toEqual(404);
+      expect(request.headers.get("content-type")).toBe("text/html; charset=utf-8");
+      expect(await request.text()).toBe("Not Found");
     });
 
     it("handles non-existant org and repo", async () => {

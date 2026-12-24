@@ -57,7 +57,7 @@
     "lint": "oxlint",
     "prepack": "pnpm run generate && pnpm run build",
     "start": "node --experimental-transform-types --watch ./example/start.ts",
-    "start:bin": "node ./bin/start.js",
+    "start:bin": "node ./bin/start.mjs",
     "sync:schema:rest": "node --experimental-transform-types ./sync.ts",
     "test": "vitest run",
     "test:watch": "vitest watch",
@@ -70,7 +70,7 @@
     "assert-ts": "^0.3.4",
     "graphql": "^16.9.0",
     "graphql-yoga": "^5.15.1",
-    "zod": "^4.4.3"
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@graphql-codegen/cli": "^5.0.7",
